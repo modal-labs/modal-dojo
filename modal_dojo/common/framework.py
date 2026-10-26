@@ -91,3 +91,5 @@ class Framework(str, Enum):
     # MilesStatus convention.
     MILES = "miles"
     SPINDLE = "spindle"
+    # Historical runs persisted with framework="slime" still deserialize.
+    SLIME = "slime"
