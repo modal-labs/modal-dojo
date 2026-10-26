@@ -1,9 +1,9 @@
 """Golden-file test for the substep-timing patcher.
 
 Anchors are literal source lines, so the test worth having is one that runs them
-over the sources they were written for: ``tests/testdata`` holds slime's
-``train.py`` after the rollout-status patcher (the state the timing patcher sees)
-and miles' two entrypoints as shipped in the pinned image. Regenerate the
+over the sources they were written for: ``tests/testdata`` holds miles'
+entrypoints after the rollout-status patcher (the state the timing patcher sees)
+as shipped in the pinned image. Regenerate the
 expected output with ``uv run pytest tests/test_substep_timing_patch.py
 --rewrite``.
 """
@@ -29,23 +29,6 @@ def patcher_path(framework: str) -> Path:
 
 # framework, fixture, entrypoint, golden output, driver phases the loop records.
 DRIVERS = [
-    (
-        "slime",
-        "slime/train.py.status.output",
-        "train.py",
-        "slime/train.py.timing.output",
-        {
-            "evaluate_rollouts",
-            "generate_rollouts",
-            "offload_rollout",
-            "train_models",
-            "checkpoint_save",
-            "offload_train",
-            "weight_sync",
-            "initial_weight_sync",
-            "evaluate_rollouts_end",
-        },
-    ),
     (
         "miles",
         "miles/train.py.status.output",
@@ -74,21 +57,6 @@ DRIVERS = [
             "wait_for_next_rollout",
             "train_models",
             "offload_train",
-            "checkpoint_save",
-            "weight_sync",
-            "initial_weight_sync",
-            "evaluate_rollouts_end",
-        },
-    ),
-    (
-        "slime",
-        "slime/train_async.py.status.output",
-        "train_async.py",
-        "slime/train_async.py.timing.output",
-        {
-            "wait_for_rollout",
-            "wait_for_next_rollout",
-            "train_models",
             "checkpoint_save",
             "weight_sync",
             "initial_weight_sync",
@@ -125,41 +93,12 @@ MILES_PACKAGE_TARGETS = [
     ),
 ]
 
-SLIME_PACKAGE_TARGETS = [
-    (
-        "slime/ray/rollout.py",
-        "slime/rollout.py.input",
-        "slime/rollout.py.timing.output",
-    ),
-    (
-        "slime/rollout/rm_hub/__init__.py",
-        "slime/rm_hub_init.py.input",
-        "slime/rm_hub_init.py.timing.output",
-    ),
-    (
-        "slime/rollout/sglang_rollout.py",
-        "slime/sglang_rollout.py.input",
-        "slime/sglang_rollout.py.timing.output",
-    ),
-    (
-        "slime/backends/megatron_utils/actor.py",
-        "slime/actor.py.input",
-        "slime/actor.py.timing.output",
-    ),
-    (
-        "slime/backends/megatron_utils/model.py",
-        "slime/model.py.input",
-        "slime/model.py.timing.output",
-    ),
-]
-
-
 @pytest.fixture(scope="session")
 def patchers() -> dict[str, object]:
     """Load each framework's patch script by path: they run standalone in the
     image, and are deliberately not importable as part of the package."""
     loaded = {}
-    for framework in ("slime", "miles"):
+    for framework in ("miles",):
         name = f"patch_substep_timing_{framework}"
         spec = importlib.util.spec_from_file_location(name, patcher_path(framework))
         assert spec and spec.loader
@@ -205,7 +144,7 @@ def test_patch_matches_golden(
     compile(patched, entrypoint, "exec")
 
 
-@pytest.mark.parametrize("framework", ("slime", "miles"))
+@pytest.mark.parametrize("framework", ("miles",))
 def test_replace_once_rejects_mid_line_anchor(patchers, tmp_path, framework):
     with pytest.raises(RuntimeError, match="line boundary"):
         patchers[framework].replace_once(
@@ -242,33 +181,6 @@ def test_miles_package_patch_matches_golden(
     compile(patched, path, "exec")
 
 
-@pytest.mark.parametrize("path, fixture, golden", SLIME_PACKAGE_TARGETS)
-def test_slime_package_patch_matches_golden(
-    patchers, tmp_path, request, path, fixture, golden
-):
-    patcher = patchers["slime"]
-    target = next(target for target in patcher.PACKAGE_TARGETS if target.path == path)
-    work = tmp_path / target.path
-    work.parent.mkdir(parents=True)
-    work.write_text((TESTDATA / fixture).read_text())
-    patcher.patch_package_file(tmp_path, target)
-    patched = work.read_text()
-    golden_path = TESTDATA / golden
-
-    if request.config.getoption("--rewrite"):
-        golden_path.write_text(patched)
-        return
-
-    assert patched == golden_path.read_text(), (
-        f"golden mismatch for {golden}; rerun with --rewrite to accept"
-    )
-    for phase, _ in target.blocks:
-        assert f"with _tg_time_phase('{phase}'):" in patched
-    if target.scope is not None:
-        assert "_tg_role('rollout', rollout_id)" in patched or "_tg_mrec(" in patched
-    compile(patched, path, "exec")
-
-
 def test_a_conditional_phase_is_timed_inside_its_branch(patchers, tmp_path):
     """A skipped save must record nothing, not a 0s bar on every rollout.
 
@@ -276,9 +188,9 @@ def test_a_conditional_phase_is_timed_inside_its_branch(patchers, tmp_path):
     own indent and must not be read as the start of another clause.
     """
     patched = _patched(
-        patchers["slime"], tmp_path, "slime/train.py.status.output", "train.py"
+        patchers["miles"], tmp_path, "miles/train.py.status.output", "train.py"
     )
-    save = patched.split("if release_train or should_run_periodic_action(")[1]
+    save = patched.split("if external_save or should_run_periodic_action(")[1]
     before_wrap = save.split("with _tg_rec.phase('checkpoint_save'):")[0]
     assert before_wrap.split("#")[0].rstrip().endswith("):")
 
@@ -367,7 +279,7 @@ def test_async_training_offloads_are_separate_from_train(miles, tmp_path):
     ) in patched
 
 
-@pytest.mark.parametrize("framework", ["miles", "slime"])
+@pytest.mark.parametrize("framework", ["miles"])
 def test_per_sample_generation_target_wraps_only_generation_branch(
     patchers, tmp_path, framework
 ):

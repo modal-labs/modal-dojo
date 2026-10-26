@@ -373,9 +373,12 @@ def convert_megatron_checkpoint_to_hf(
     hf_cache_volume = Volume.from_name(_HF_CACHE_VOLUME_NAME, create_if_missing=True)
     checkpoints_volume = volume
     from modal_dojo.common import hf_secrets
-    from modal_dojo.frameworks.slime.launcher import _build_slime_base_image
+    from modal_dojo.frameworks.miles.launcher import _build_miles_base_image
+    from modal_dojo.train_recipes.miles_recipe import MilesRecipe
 
-    image = _build_slime_base_image().add_local_python_source("modal_dojo", copy=True)
+    image = _build_miles_base_image(
+        MilesRecipe.get_base_recipe(model) or MilesRecipe()
+    ).add_local_python_source("modal_dojo", copy=True)
     conversion_app = modal.App("training-gym-checkpoint-convert")
     gpu_spec = _conversion_gpu_spec(checkpoint, recipe)
 

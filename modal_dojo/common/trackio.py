@@ -340,9 +340,9 @@ _STEP_KEYS = ("train/step", "rollout/step", "eval/step")
 
 
 def _framework_step(data: dict[str, Any]) -> int | None:
-    """Infer an integer step from Slime/Miles metric keys when ``step`` is omitted.
+    """Infer an integer step from Miles metric keys when ``step`` is omitted.
 
-    Slime and Miles declare ``train/step``, ``rollout/step``, and ``eval/step``
+    Miles declares ``train/step``, ``rollout/step``, and ``eval/step``
     as x-axes via ``wandb.define_metric`` without passing ``step=`` to
     ``wandb.log``; without this, every log call gets a separate Trackio step
     and metric families drift apart.
@@ -375,7 +375,7 @@ def _public_config(config: Any) -> Any:
 
 
 def install_wandb_shim() -> None:
-    """Expose Trackio as the W&B subset used by Slime and Miles."""
+    """Expose Trackio as the W&B subset used by Miles."""
     current = sys.modules.get("wandb")
     if current is not None and getattr(current, _SHIM_MARKER, False):
         return
@@ -436,7 +436,7 @@ def install_wandb_shim() -> None:
         shim.finished = False
         shim.config = run.config
         if not joining:
-            # Materialize the remote run before Slime's worker processes resume it.
+            # Materialize the remote run before Miles' worker processes resume it.
             trackio.log({}, step=-1)
         return proxy
 
@@ -450,7 +450,7 @@ def install_wandb_shim() -> None:
         if step is None:
             step = _framework_step(data)
         # trackio.log() reads the run from a ContextVar that threads started
-        # after init() can't see (slime's engine-metrics thread, for one), so
+        # after init() can't see (miles' engine-metrics thread, for one), so
         # go through the run object directly.
         run = shim.run
         if run is None:
