@@ -320,6 +320,7 @@ def register_recipe_functions(
     dataset_timeout: int,
     download_cpu: float | None = None,
     download_memory: int | None = None,
+    harbor_volumes: dict[str, Volume] | None = None,
 ) -> None:
     from modal_dojo.common import hf_secrets, proxy_auth_secrets
     from modal_dojo.common.status_reporter import flush as flush_status
@@ -359,7 +360,8 @@ def register_recipe_functions(
 
     @app.function(
         image=image,
-        volumes={str(DATA_PATH): data_volume},
+        # harbor_volumes hold inputs that rows() reads, such as Harbor tasks.
+        volumes={str(DATA_PATH): data_volume, **(harbor_volumes or {})},
         timeout=dataset_timeout,
         secrets=hf_secrets(),
         serialized=True,
