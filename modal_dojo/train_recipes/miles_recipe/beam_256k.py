@@ -49,7 +49,6 @@ class Beam_1_0_501B_A23B_LoRA_256k_Recipe(_BeamLoRABase):
     # Save each completed update so an interruption loses at most one update.
     save_interval: int | None = 1
     max_retries: int = 10
-    lora_adapter_path: str | None = None
     attention_backend: str = "flash"
     context_parallel_size: int = 2
     # Preserve TP8 sequence-parallel alignment after splitting tokens across CP2.

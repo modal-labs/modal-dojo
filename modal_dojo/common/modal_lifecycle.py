@@ -35,3 +35,15 @@ def stop_app(app_id: str) -> None:
         stop_app_by_id(app_id)
     except Exception as exc:  # noqa: BLE001 — auto-stop is best-effort
         print(f"WARNING: could not auto-stop app {app_id}: {exc!r}")
+
+
+def stop_deployed_app(app_name: str) -> None:
+    """Stop a deployed Modal app by name (best effort). Never raises."""
+    if not app_name:
+        return
+    try:
+        from modal.experimental import stop_app as experimental_stop_app
+
+        experimental_stop_app(app_name)
+    except Exception as exc:  # noqa: BLE001 — auto-stop is best-effort
+        print(f"WARNING: could not auto-stop deployed app {app_name}: {exc!r}")
