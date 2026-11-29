@@ -336,6 +336,44 @@ class _RunProxy:
         return getattr(self._run, name)
 
 
+_STEP_KEYS = ("train/step", "rollout/step", "eval/step")
+
+
+def _framework_step(data: dict[str, Any]) -> int | None:
+    """Infer an integer step from Slime/Miles metric keys when ``step`` is omitted.
+
+    Slime and Miles declare ``train/step``, ``rollout/step``, and ``eval/step``
+    as x-axes via ``wandb.define_metric`` without passing ``step=`` to
+    ``wandb.log``; without this, every log call gets a separate Trackio step
+    and metric families drift apart.
+    """
+    for key in _STEP_KEYS:
+        value = data.get(key)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float) and value.is_integer():
+            return int(value)
+    return None
+
+
+def _public_config(config: Any) -> Any:
+    """Drop Trackio-reserved ``_``-prefixed keys from dict configs.
+
+    Trackio reserves ``_`` keys (``_Group``, ``_Created``, ...) and rejects a
+    dict config containing one (e.g. Miles' ``_is_global_batch_size_explicitly_specified``).
+    Non-dict config objects pass through unchanged.
+    """
+    if not isinstance(config, dict):
+        return config
+    return {
+        key: value
+        for key, value in config.items()
+        if not (isinstance(key, str) and key.startswith("_"))
+    }
+
+
 def install_wandb_shim() -> None:
     """Expose Trackio as the W&B subset used by Slime and Miles."""
     current = sys.modules.get("wandb")
@@ -365,7 +403,11 @@ def install_wandb_shim() -> None:
             os.environ.get(_RUN_NAME_ENV, "") or framework_id or framework_name
         )
         resume = kwargs.pop("resume", "allow" if requested_name else "never")
-        kwargs.pop("settings", None)
+        # Secondary workers join the primary run with Settings(mode="shared", x_primary=False).
+        # Trackio writes config with INSERT OR REPLACE on first log, so a joiner sending its
+        # own config overwrites the primary's config and group.
+        settings = kwargs.pop("settings", None)
+        joining = getattr(settings, "kwargs", {}).get("x_primary") is False
         routing = {
             key: value
             for key, value in (
@@ -375,28 +417,27 @@ def install_wandb_shim() -> None:
             )
             if value
         }
-        config = kwargs.pop("config", None)
-        if config is not None:
-            config = {
-                key: value
-                for key, value in config.items()
-                if not (isinstance(key, str) and key.startswith("_"))
-            }
+        config = _public_config(kwargs.pop("config", None))
         run = trackio.init(
             project=project,
             name=requested_name or None,
             group=kwargs.pop("group", os.environ.get(_GROUP_ENV) or None),
-            config=config,
+            config=None if joining else config,
             resume=resume,
             embed=False,
             **routing,
         )
+        if joining:
+            # Even config=None populates _Group/_Created; clearing run.config suppresses
+            # both the initial upload and Trackio's later batch config attachments.
+            run.config = {}
         proxy = _RunProxy(run, requested_name or run.name)
         shim.run = proxy
         shim.finished = False
         shim.config = run.config
-        # Materialize the remote run before Slime's worker processes resume it.
-        trackio.log({}, step=-1)
+        if not joining:
+            # Materialize the remote run before Slime's worker processes resume it.
+            trackio.log({}, step=-1)
         return proxy
 
     def log(
@@ -406,6 +447,8 @@ def install_wandb_shim() -> None:
         *_args: Any,
         **_kwargs: Any,
     ) -> Any:
+        if step is None:
+            step = _framework_step(data)
         # trackio.log() reads the run from a ContextVar that threads started
         # after init() can't see (slime's engine-metrics thread, for one), so
         # go through the run object directly.
