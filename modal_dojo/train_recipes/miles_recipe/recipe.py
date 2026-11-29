@@ -47,6 +47,7 @@ _MILES_SGLANG_1_DIGEST = (
 _MILES_SGLANG_1_IMAGE = (
     f"modalresearch/miles:dojo-dev-202612032035@{_MILES_SGLANG_1_DIGEST}"
 )
+_DEFAULT_MILES_DOCKER_IMAGE = _MILES_SGLANG_1_IMAGE
 
 _SGLANG_1_FLAG_RENAMES = {
     "sglang_cuda_graph_bs": "sglang_cuda_graph_bs_decode",
@@ -63,6 +64,9 @@ _MILES_SKIP = {
     "megatron_conversion_hf_checkpoint",
     "docker_image",
     "gpu_type",
+    "stitch",
+    "stitch_autoscale",
+    "stitch_max_engines",
     "memory",
     "cpu",
     "cloud",
@@ -150,6 +154,14 @@ class MilesRecipe(BaseTrainRecipe):
             Modal GPU type for every node.
         colocate:
             Trainer and rollout engines share GPUs; ``False`` gives each its own.
+        stitch:
+            Runs the rollout engines as a Stitch run outside the training cluster, on ``gpu_type``.
+        stitch_autoscale:
+            Lets Stitch's control service autoscale the rollout engine pool between
+            ``rollout_engines`` and ``stitch_max_engines``.
+        stitch_max_engines:
+            Upper bound on Stitch rollout engines when ``stitch_autoscale=True``;
+            defaults to the initial engine count when unset.
         actor_num_nodes:
             Megatron actor nodes.
         actor_num_gpus_per_node:
@@ -541,6 +553,9 @@ class MilesRecipe(BaseTrainRecipe):
     # ── Cluster ────────────────────────────────────────────
     gpu_type: str = "H100"
     colocate: bool = True
+    stitch: bool = False
+    stitch_autoscale: bool = False
+    stitch_max_engines: int | None = None
     actor_num_nodes: int = 1
     actor_num_gpus_per_node: int = 1
     rollout_num_gpus: int | None = None
@@ -555,6 +570,8 @@ class MilesRecipe(BaseTrainRecipe):
     sequence_parallel: bool = False
     pipeline_model_parallel_size: int = 1
     context_parallel_size: int = 1
+    allgather_cp: bool = False
+    dsv4_impl: str | None = None
     expert_model_parallel_size: int = 1
     expert_tensor_parallel_size: int = 1
     decoder_last_pipeline_num_layers: int | None = None
@@ -639,6 +656,7 @@ class MilesRecipe(BaseTrainRecipe):
     lora_rank: int | None = None
     lora_alpha: int | None = None
     lora_dropout: float | None = None
+    lora_adapter_path: str | None = None
     target_modules: str | None = None
     experts_shared_outer_loras: bool = False
     lora_base_cpu_backup: bool = False
@@ -779,10 +797,74 @@ class MilesRecipe(BaseTrainRecipe):
 
     @model_validator(mode="after")
     def _validate_gpu_allocation(self) -> "MilesRecipe":
-        validate_multi_node_gpu_count(resolve_gpu_allocation(self), self.gpu_type)
+        allocation = resolve_gpu_allocation(self)
+        validate_multi_node_gpu_count(allocation, self.gpu_type)
         validate_expandable_segments_env(self, "miles")
         validate_loss_and_sampling_args(self, "miles")
         validate_recipe_budget(self)
+        if self.stitch_autoscale and not self.stitch:
+            raise DojoConfigError("stitch_autoscale=True requires stitch=True.")
+        if self.stitch_max_engines is not None and not self.stitch:
+            raise DojoConfigError("stitch_max_engines requires stitch=True.")
+        if self.stitch:
+            if self.colocate:
+                raise DojoConfigError("stitch=True requires colocate=False.")
+            if self.eval_interval is not None:
+                raise DojoConfigError(
+                    "eval_interval is not supported with stitch=True yet; "
+                    "set eval_interval=None."
+                )
+            if (
+                self.stitch_max_engines is not None
+                and self.stitch_max_engines < allocation.rollout_engines
+            ):
+                raise DojoConfigError(
+                    f"stitch_max_engines ({self.stitch_max_engines}) must be at least "
+                    f"rollout_engines ({allocation.rollout_engines})."
+                )
+            from modal_dojo.frameworks.miles import stitch as miles_stitch
+
+            uses_default_or_stitch_image = self.docker_image in (
+                _DEFAULT_MILES_DOCKER_IMAGE,
+                miles_stitch.DEFAULT_DOCKER_IMAGE,
+            )
+            has_source_override = bool(
+                self.miles_git_ref or self.sglang_git_ref or self.local_miles
+            )
+            if uses_default_or_stitch_image:
+                object.__setattr__(
+                    self, "docker_image", miles_stitch.DEFAULT_DOCKER_IMAGE
+                )
+                if not self.miles_git_ref and not self.local_miles:
+                    object.__setattr__(
+                        self, "miles_git_ref", miles_stitch.DEFAULT_MILES_GIT_REF
+                    )
+                if not self.sglang_git_ref:
+                    object.__setattr__(
+                        self, "sglang_git_ref", miles_stitch.DEFAULT_SGLANG_GIT_REF
+                    )
+            elif not has_source_override:
+                raise DojoConfigError(
+                    f"stitch=True with custom docker_image {self.docker_image!r} "
+                    "requires explicit compatible miles_git_ref / sglang_git_ref "
+                    "(or local_miles), or omit docker_image to use Stitch's default "
+                    f"({miles_stitch.DEFAULT_DOCKER_IMAGE})."
+                )
+            hatch = self._escape_hatch_values()
+            eff_dp_attn = hatch.get(
+                "sglang_enable_dp_attention", self.sglang_enable_dp_attention
+            )
+            eff_dp_size = hatch.get("sglang_dp_size", self.sglang_dp_size)
+            if (
+                not eff_dp_attn
+                and isinstance(eff_dp_size, int)
+                and not isinstance(eff_dp_size, bool)
+                and eff_dp_size > 1
+            ):
+                raise DojoConfigError(
+                    f"sglang_dp_size={eff_dp_size} is unsupported on Miles + SGLang v1.0.0; "
+                    "set sglang_attn_dp_size instead."
+                )
         return self
 
     @model_validator(mode="after")
@@ -947,7 +1029,9 @@ class MilesRecipe(BaseTrainRecipe):
 
     def _normalize_image_overrides(self) -> None:
         """Translate legacy overrides before Miles reads the materialized YAML."""
-        if not self._uses_sglang_1_image() or not isinstance(self.extra_config, dict):
+        if (not self._uses_sglang_1_image() and not self.stitch) or not isinstance(
+            self.extra_config, dict
+        ):
             return
         overrides = dict(self.extra_config)
         if "rollout_max_context_len" in overrides:
@@ -1012,7 +1096,7 @@ class MilesRecipe(BaseTrainRecipe):
             fields.update(self._metrics_to_fields(self.metrics))
         out = self._emit_fields(fields)
         overrides = self._escape_hatch_values()
-        if self._uses_sglang_1_image():
+        if self._uses_sglang_1_image() or self.stitch:
             if "rollout_max_context_len" in out and "max_seq_len" not in overrides:
                 out["max_seq_len"] = out["rollout_max_context_len"]
             out.pop("rollout_max_context_len", None)
@@ -1030,6 +1114,15 @@ class MilesRecipe(BaseTrainRecipe):
                 if width and legacy_width and width != legacy_width:
                     raise DojoConfigError("Conflicting SGLang attention DP sizes")
                 out["sglang_attn_dp_size"] = width or legacy_width or 1
+        if self.stitch:
+            from modal_dojo.frameworks.miles import stitch as miles_stitch
+
+            out = miles_stitch.adapt_v100_cli_fields(
+                out,
+                rollout_num_gpus_per_engine=self.rollout_num_gpus_per_engine,
+                environment=self.environment,
+                escape_hatch=overrides,
+            )
         for src, dst in _HOOK_PATH_FLAGS.items():
             if src in _HOOK_WRAPPER_PATHS:
                 out[dst] = _HOOK_WRAPPER_PATHS[src]

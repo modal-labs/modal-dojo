@@ -88,9 +88,11 @@ _LINE_INJECTIONS: list[tuple[str, str, str, re.Pattern[str]]] = [
         "weight_sync",
         "rollout_id",
         re.compile(
-            r"^(?P<indent>[ \t]*)(?P<line>await (?:actor_model\.update_weights\("
-            r"rollout_id=rollout_id\)|update_weights\(args, actor_model, "
-            r"rollout_executor, inference_controller, rollout_id=rollout_id\)))[ \t]*$",
+            r"^(?P<indent>[ \t]*)(?P<line>(?:serving = )?await "
+            r"(?:actor_model\.update_weights\(rollout_id=rollout_id\)|"
+            r"update_weights\(args, actor_model, "
+            r"rollout_executor, inference_controller, rollout_id=rollout_id\)|"
+            r"update_weights\())[ \t]*$",
             re.MULTILINE,
         ),
     ),

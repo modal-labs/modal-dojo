@@ -70,7 +70,6 @@ class GLM_5_3_Flash_LoRA_Recipe(MilesRecipe):
     lora_rank: int | None = 16
     lora_alpha: int | None = 32
     lora_dropout: float | None = 0.0
-    lora_adapter_path: str | None = None
     target_modules: str | None = "attn,mlp"
     # Native LoRA has no routed-expert adapters; absorbed DSA kv_b never runs.
     exclude_modules: str = "*.mlp.experts.*,*.self_attn.kv_b_proj"
