@@ -488,8 +488,12 @@ def _login_link(web_url: str) -> str | None:
 def ensure_dashboard_deployed() -> str | None:
     """Best-effort dashboard provision for ``train()`` and ``evaluate()``.
 
-    Never raises; failures warn so the run continues.
+    Skipped when ``MODAL_DOJO_FRAMEWORK_STATUS_URL`` is explicitly configured,
+    since callers report status directly to that URL. Never raises; failures
+    warn so the run continues.
     """
+    if os.environ.get("MODAL_DOJO_FRAMEWORK_STATUS_URL", "").strip():
+        return None
     try:
         from modal_dojo.common.config import (
             DashboardVersionUnknown,
