@@ -347,3 +347,18 @@ def test_latest_checkpoint_sees_location_written_after_launch(
 
     assert checkpoint is not None
     assert checkpoint.name == "iter_0000001"
+
+
+def test_slime_protects_trained_megatron_reference_checkpoint() -> None:
+    from modal_dojo.frameworks.slime.launcher import _is_trained_reference_checkpoint
+
+    megatron = _megatron_checkpoint()
+    assert _is_trained_reference_checkpoint(megatron, "/checkpoints/run")
+    assert not _is_trained_reference_checkpoint(megatron, "/checkpoints/other")
+    hf = Checkpoint(
+        checkpoint_type=CheckpointType.hf,
+        name="step_10",
+        path="/checkpoints/run/step_10",
+        timestamp=1.0,
+    )
+    assert not _is_trained_reference_checkpoint(hf, "/checkpoints/run")
