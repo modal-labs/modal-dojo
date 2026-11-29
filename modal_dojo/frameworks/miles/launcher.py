@@ -19,6 +19,7 @@ from modal_dojo.common import (
 from modal_dojo.common.checkpoint import Checkpoint
 from modal_dojo.common.dataset import DatasetConfig, HarborTasks, _SftDataset
 from modal_dojo.common.errors import DojoConfigError
+from modal_dojo.common.volumes import require_v2_volume
 from modal_dojo.common.run_image import remember_run_image
 from modal_dojo.common.framework import (
     Framework,
@@ -85,7 +86,7 @@ from modal_dojo.common.patches import (
     encode_patch,
     training_control_patch_command,
 )
-from modal_dojo.frameworks.miles import harbor
+from modal_dojo.frameworks.miles import harbor, stitch
 from modal_dojo.frameworks.miles.modal_helpers.utils import (
     build_train_cmd,
     get_checkpoint_conversion_policy,
@@ -253,6 +254,10 @@ def _build_miles_base_image(
     # torchrun/Ray subprocesses do not inherit the Modal function wrapper's
     # injected SDK path. The cross-rank checkpoint commit hook imports it.
     image = image.uv_pip_install("randomname==0.2.1", f"modal=={MODAL_VERSION}")
+    if recipe.stitch:
+        image = image.run_commands(stitch.ZSTD_INSTALL).uv_pip_install(
+            stitch.PACKAGE_SPEC
+        )
     image = mount_tools_dir(image)
     image = mount_caller_source(image, caller_script)
 
@@ -346,17 +351,26 @@ def build_ray_runtime_env(
     return {"env_vars": env_vars}
 
 
+def _checkout(root: str, ref: str) -> str:
+    remote, target = "origin", ref
+    if "@" in ref:
+        prefix, candidate = ref.split("@", 1)
+        if "://" in prefix or "/" in prefix:
+            remote = prefix if "://" in prefix else f"https://github.com/{prefix}.git"
+            target = candidate
+    return (
+        f"cd {root} && git fetch --depth=1 -- {shlex.quote(remote)}"
+        f" {shlex.quote(target)} && git checkout -f FETCH_HEAD"
+    )
+
+
 def apply_source_overlays(image: Image, miles: MilesRecipe) -> Image:
     if miles.sglang_git_ref:
-        image = image.run_commands(
-            f"cd {SGLANG_ROOT} && git fetch --depth=1 -- origin"
-            f" {shlex.quote(miles.sglang_git_ref)} && git checkout -f FETCH_HEAD"
-        )
+        image = image.run_commands(_checkout(SGLANG_ROOT, miles.sglang_git_ref))
 
     if miles.miles_git_ref:
         image = image.run_commands(
-            f"cd {MILES_ROOT} && git fetch --depth=1 -- origin"
-            f" {shlex.quote(miles.miles_git_ref)} && git checkout -f FETCH_HEAD",
+            _checkout(MILES_ROOT, miles.miles_git_ref),
             # The checkout just reverted the patched miles sources.
             f"echo {_PATCH_SGLANG_ABORT_B64} | base64 -d | python3"
             " || echo 'WARNING: sglang abort patch did not apply to the"
@@ -447,6 +461,20 @@ def build_miles_app(
         training_run_id=training_run_id,
     )
     recorded_checkpoint_dir = checkpoint_dir if configured_recipe_save(miles) else ""
+    # Off the checkpoint Volume: an engine's first reload evicts page cache for every GB read from that Volume.
+    versions = f"{DATA_PATH}/{training_run_id}/versions"
+    stitch_transfer_mode = stitch.weight_transfer_mode(miles) if miles.stitch else ""
+    stitch_auth_secrets: list = []
+    if miles.stitch:
+        v2_required = [data_volume.name]
+        if stitch_transfer_mode == "gpu-delta":
+            v2_required.insert(0, checkpoints_volume_name)
+        for volume in v2_required:
+            require_v2_volume(
+                volume,
+                "Stitch reads rollout weight versions over VolumeFS v2",
+            )
+        stitch_auth_secrets = stitch.proxy_auth_secrets()
 
     tags = build_app_tags(
         framework="miles",
@@ -542,6 +570,11 @@ def build_miles_app(
         checkpoints_volume.reload()
 
         save_path = str(miles.ref_load)
+        # Miles loads a Hugging Face ref_load (one with a config.json) directly.
+        if os.path.isfile(os.path.join(save_path, "config.json")):
+            print(f"{save_path} is a Hugging Face checkpoint; skipping conversion.")
+            flush_status_reporter(timeout_seconds=2.0)
+            return None
         if has_torch_dist_checkpoint(
             save_path, is_complete=is_complete_torch_dist_checkpoint_storage
         ):
@@ -747,12 +780,141 @@ def build_miles_app(
 
         flush_status_reporter(timeout_seconds=2.0)
 
+    @contextlib.asynccontextmanager
+    async def stitch_rollout(run_record: TrainingRun):
+        from stitch.run import PoolConfig as InferencePoolConfig
+        from stitch.run import RunConfig, create_run, is_whole_node_gpu
+        from stitch.sglang import SGLangConfig
+
+        # The run doesn't exist yet; its URL doesn't change the engines' flags.
+        recipe = copy.copy(miles)
+        unset = stitch.extra_config(
+            "http://unset",
+            versions,
+            transfer_mode=stitch_transfer_mode,
+            existing=recipe.extra_config,
+        )
+        recipe.extra_config = {**(recipe.extra_config or {}), **unset}
+        prepare_miles_config(recipe, model, tempfile.mkdtemp())
+        argv = await asyncio.to_thread(
+            stitch.model_args_argv,
+            recipe,
+            MILES_ROOT,
+            model_args_command(recipe, MILES_ROOT),
+        )
+        argv += recipe.cli_args(
+            dataset=dataset,
+            eval_dataset=eval_dataset,
+            dataset_path=dataset_path,
+            eval_dataset_path=eval_dataset_path,
+            model=model,
+        )
+        flags, engine_env, gpus = await asyncio.to_thread(
+            stitch.engine_launch, argv, {**os.environ, **environment}
+        )
+        checkout = [
+            _checkout(root, ref)
+            for root, ref in (
+                (SGLANG_ROOT, miles.sglang_git_ref),
+                (MILES_ROOT, miles.miles_git_ref),
+            )
+            if ref
+        ]
+        engine_image, engine_image_commands = stitch.engine_image(
+            miles.docker_image,
+            [stitch.ZSTD_INSTALL, *checkout],
+        )
+        raw_checkpoint = recipe.hf_checkpoint or (
+            model.model_path or model.model_name if model else ""
+        )
+        checkpoint_path = resolve_checkpoint_ref(
+            raw_checkpoint,
+            revision=model_revision(model, raw_checkpoint),
+        )
+        min_engines = miles.gpu_allocation.rollout_engines
+        max_engines = miles.stitch_max_engines or min_engines
+        config = RunConfig(
+            run_id=training_run_id,
+            image=engine_image,
+            image_commands=engine_image_commands,
+            volumes={
+                str(HF_CACHE_PATH): hf_cache_volume.name,
+                checkpoints_mount_path: checkpoints_volume_name,
+                str(DATA_PATH): data_volume.name,
+            },
+            checkpoint=checkpoint_path,
+            versions=versions,
+            # Each engine runs as Miles would launch it: its flags and its environment.
+            engine=SGLangConfig(
+                server_args=flags,
+                env={**environment, **engine_env},
+                pause_mode=stitch.pause_mode(miles),
+            ),
+            pool=InferencePoolConfig(
+                gpu=f"{miles.gpu_type}:{gpus}",
+                # Per GPU: its scheduler process, and host memory for its share of the checkpoint load.
+                cpu=8 * gpus,
+                memory=65536 * gpus,
+                min_containers=min_engines,
+                max_containers=max_engines,
+                compute_region=miles.region,
+                experimental_options=shared.experimental_options(
+                    miles,
+                    clustered=is_whole_node_gpu(f"{miles.gpu_type}:{gpus}"),
+                ),
+                autoscale=miles.stitch_autoscale,
+            ),
+        )
+        run = await asyncio.to_thread(create_run, config)
+        eval_run = None
+        if stitch.uses_online_eval(miles, eval_dataset):
+            eval_config = RunConfig(
+                run_id=f"{training_run_id}-eval",
+                image=engine_image,
+                image_commands=engine_image_commands,
+                volumes=config.volumes,
+                checkpoint=checkpoint_path,
+                versions=versions,
+                engine=config.engine,
+                pool=InferencePoolConfig(
+                    gpu=f"{miles.gpu_type}:{gpus}",
+                    cpu=8 * gpus,
+                    memory=65536 * gpus,
+                    min_containers=0,
+                    max_containers=max(1, min_engines),
+                    scaledown_window=300,
+                    compute_region=miles.region,
+                    experimental_options=shared.experimental_options(
+                        miles,
+                        clustered=is_whole_node_gpu(f"{miles.gpu_type}:{gpus}"),
+                    ),
+                ),
+            )
+            eval_run = await asyncio.to_thread(create_run, eval_config)
+        run_record.metadata = {
+            **(run_record.metadata or {}),
+            "stitch_app_name": run.app_name,
+            **({"stitch_eval_app_name": eval_run.app_name} if eval_run else {}),
+        }
+        try:
+            await asyncio.to_thread(run_record.save)
+        except RuntimeError:
+            pass
+        try:
+            # Miles generates only once the run serves its first version (ExternalRollout.serve).
+            yield run, config, eval_run
+        finally:
+            await asyncio.to_thread(run.stop)
+            if eval_run is not None:
+                await asyncio.to_thread(eval_run.stop)
+
     _multi_node = miles.total_nodes > 1
 
     train_secrets = [
         *(metric_secrets(miles.metrics) if miles.metrics is not None else []),
         *hf_secrets(),
         *proxy_auth_secrets(),
+        *stitch_auth_secrets,
     ]
 
     @app.function(
@@ -897,11 +1059,31 @@ def build_miles_app(
             return
         assert run_record is not None
 
-        async with shared.training_run_lifecycle(
-            run_record, framework_status_token
-        ) as set_status:
+        async with (
+            shared.training_run_lifecycle(
+                run_record, framework_status_token
+            ) as set_status,
+            stitch_rollout(run_record)
+            if miles.stitch
+            else contextlib.nullcontext((None, None, None)) as (
+                rollout,
+                rollout_config,
+                eval_rollout,
+            ),
+        ):
             save_root = checkpoint_dir
             apply_scoped_save(miles, save_root)
+            if rollout is not None:
+                miles.extra_config = {
+                    **(miles.extra_config or {}),
+                    **stitch.extra_config(
+                        rollout.url,
+                        versions,
+                        transfer_mode=stitch_transfer_mode,
+                        eval_url=eval_rollout.url if eval_rollout is not None else None,
+                        existing=miles.extra_config,
+                    ),
+                }
             prepare_miles_config(miles, model, tempfile.mkdtemp())
 
             os.makedirs(save_root, exist_ok=True)
@@ -1030,6 +1212,16 @@ def build_miles_app(
                     **driver_budget_env(miles, started_at=started_at),
                     **shared.training_reporting_env(
                         miles, model, app_name, framework_status_url
+                    ),
+                    **(
+                        stitch.trainer_env(
+                            rollout_config.versions_volume,
+                            versions=versions,
+                            versions_mount=rollout_config.mount_of(versions),
+                            transfer_mode=stitch_transfer_mode,
+                        )
+                        if rollout is not None
+                        else {}
                     ),
                 },
                 framework_status_token=framework_status_token,
