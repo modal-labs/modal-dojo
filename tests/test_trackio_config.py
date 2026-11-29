@@ -445,3 +445,49 @@ def test_no_destination_and_nothing_deployed_is_refused(monkeypatch):
     with pytest.raises(DojoConfigError, match="no destination"):
         require_trackio_destination(TrackioConfig(project="rl"))
     require_trackio_destination(TrackioConfig(project="rl", server_url="https://x"))
+
+
+def test_trackio_joining_worker_does_not_overwrite_primary_config(monkeypatch):
+    init_calls: list[dict[str, Any]] = []
+    logged = _install_shim_with_contextvar_trackio(monkeypatch)
+    fake_trackio = sys.modules["trackio"]
+    orig_init = fake_trackio.init
+
+    def spy_init(**kwargs):
+        init_calls.append(kwargs)
+        run = orig_init(**kwargs)
+        run.config = {"_Group": "default", "_Created": "now"}
+        return run
+
+    monkeypatch.setattr(fake_trackio, "init", spy_init)
+    import wandb
+
+    run = wandb.init(
+        project="rl",
+        config={"worker_only": True},
+        settings=wandb.Settings(mode="shared", x_primary=False),
+    )
+    assert init_calls[-1]["config"] is None
+    assert run.config == {}
+    assert wandb.config == {}
+    assert logged == []
+
+
+def test_trackio_infers_framework_step_and_accepts_non_dict_config(monkeypatch):
+    logged = _install_shim_with_contextvar_trackio(monkeypatch)
+    import wandb
+
+    wandb.init(project="rl", config=types.SimpleNamespace(lr=1e-5, _private=True))
+    logged.clear()
+
+    wandb.log({"train/loss": 0.4, "train/step": 7})
+    wandb.log({"rollout/reward": 1.0, "rollout/step": 8.0})
+    wandb.log({"eval/acc": 0.9, "eval/step": True})
+    wandb.log({"train/loss": 0.2, "train/step": 9}, step=42)
+
+    assert logged == [
+        ({"train/loss": 0.4, "train/step": 7}, 7),
+        ({"rollout/reward": 1.0, "rollout/step": 8.0}, 8),
+        ({"eval/acc": 0.9, "eval/step": True}, None),
+        ({"train/loss": 0.2, "train/step": 9}, 42),
+    ]
