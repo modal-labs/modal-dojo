@@ -41,6 +41,20 @@ def _safe_data_key(cache_key: str) -> str:
 # Recipe fields whose dict values are emitted as JSON CLI arguments.
 JSON_CONFIG_FIELDS = ("train_env_vars", "apply_chat_template_kwargs", "multimodal_keys")
 
+
+def with_kernel_cache(train_env_vars: dict | str | None, gpu_type: str) -> dict:
+    """Add a Triton kernel cache on the checkpoints volume to ``train_env_vars``."""
+    current = train_env_vars or {}
+    if isinstance(current, str):
+        current = json.loads(current)
+    root = CHECKPOINTS_PATH / ".kernel-cache" / gpu_type.lower() / "triton"
+    return {
+        "TRITON_CACHE_DIR": str(root),
+        "TRITON_CACHE_AUTOTUNING": "1",
+        **current,
+    }
+
+
 SAVE_AT_EPOCH_ENDS_ONLY = sys.maxsize
 
 _SFT_CLI_OVERRIDES: dict[str, Any] = {
