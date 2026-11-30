@@ -50,8 +50,6 @@ class Kimi_K3_LoRA_64k_Recipe(Kimi_K3_LoRA_Recipe):
     environment: dict[str, str] = field(
         default_factory=lambda: {
             **Kimi_K3_LoRA_Recipe().environment,
-            # Cache autotuning decisions as well as compiled kernels.
-            "TRITON_CACHE_AUTOTUNING": "1",
             "TRITON_PRINT_AUTOTUNING": "1",
             # Warm each pipeline stage before the first training microbatch.
             "DOJO_K3_KERNEL_WARMUP": "1",
