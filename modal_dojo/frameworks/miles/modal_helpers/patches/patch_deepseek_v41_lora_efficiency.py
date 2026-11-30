@@ -1,8 +1,7 @@
 """Avoid redundant frozen-weight I/O and worker-wide padding for native V4.1 LoRA.
 
-Source: radixark/miles@6c8e2378cfe3dc5f99633e9719a80586dac86683.
+Source: radixark/miles@629fd1397ac3aed02a30a0637539f43912db9efd.
 Remove each rewrite when upstream implements the corresponding optimization.
-The startup rewrite preserves upstream's cancellation-safe release task.
 """
 
 from pathlib import Path
@@ -23,23 +22,23 @@ def patch_initial_lora_offload(root):
     if marker in text:
         return
     anchor = (
-        "        await api_client.release_memory_occupation()\n"
-        "        await api_client.resume_memory_occupation(tags=[GPU_MEMORY_TYPE_WEIGHTS])\n"
+        "            await api_client.release_memory_occupation()\n"
+        "            await api_client.resume_memory_occupation(tags=[GPU_MEMORY_TYPE_WEIGHTS])\n"
     )
     if text.count(anchor) != 1:
         raise ValueError("Native Miles initial serving offload anchor changed")
-    replacement = f"""        {marker}
-        from miles.utils.lora.utils import lora_rollout_enabled
+    replacement = f"""            {marker}
+            from miles.utils.lora.utils import lora_rollout_enabled
 
-        if getattr(self.args, "model_name", None) == "deepseekv41" and lora_rollout_enabled(self.args):
-            from sglang.srt.constants import GPU_MEMORY_TYPE_CUDA_GRAPH, GPU_MEMORY_TYPE_KV_CACHE
+            if getattr(self.args, "model_name", None) == "deepseekv41" and lora_rollout_enabled(self.args):
+                from sglang.srt.constants import GPU_MEMORY_TYPE_CUDA_GRAPH, GPU_MEMORY_TYPE_KV_CACHE
 
-            await api_client.release_memory_occupation(
-                tags=[GPU_MEMORY_TYPE_KV_CACHE, GPU_MEMORY_TYPE_CUDA_GRAPH]
-            )
-        else:
-            await api_client.release_memory_occupation()
-            await api_client.resume_memory_occupation(tags=[GPU_MEMORY_TYPE_WEIGHTS])
+                await api_client.release_memory_occupation(
+                    tags=[GPU_MEMORY_TYPE_KV_CACHE, GPU_MEMORY_TYPE_CUDA_GRAPH]
+                )
+            else:
+                await api_client.release_memory_occupation()
+                await api_client.resume_memory_occupation(tags=[GPU_MEMORY_TYPE_WEIGHTS])
 """
     text = text.replace(anchor, replacement)
     compile(text, str(path), "exec")
