@@ -1,6 +1,10 @@
 import pytest
 
-from modal_dojo import GLM_5_3_Flash_LoRA_Recipe, Kimi_K3_LoRA_64k_Recipe
+from modal_dojo import (
+    DeepSeek_V4_1_Flash_LoRA_Recipe,
+    GLM_5_3_Flash_LoRA_Recipe,
+    Kimi_K3_LoRA_64k_Recipe,
+)
 from modal_dojo.common import launcher_helpers as shared
 from modal_dojo.frameworks.miles import launcher
 from modal_dojo.train_recipes.miles_recipe.recipe import MilesRecipe
@@ -63,7 +67,12 @@ def test_sglang_cache_volume_is_named_after_the_image_tag(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "recipe_cls", [Kimi_K3_LoRA_64k_Recipe, GLM_5_3_Flash_LoRA_Recipe]
+    "recipe_cls",
+    [
+        Kimi_K3_LoRA_64k_Recipe,
+        GLM_5_3_Flash_LoRA_Recipe,
+        DeepSeek_V4_1_Flash_LoRA_Recipe,
+    ],
 )
 def test_recipes_use_the_kernel_cache_setting(recipe_cls):
     recipe = recipe_cls()

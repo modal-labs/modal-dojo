@@ -54,9 +54,7 @@ def _lora_environment() -> dict[str, str]:
         "MKL_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1",
         "DOJO_SGLANG_WEIGHTS_DISK_BACKUP_DIR": "/root/sglang_weights_offload",
-        "TILELANG_CACHE_DIR": "/tmp/tilelang_cache",
-        "TRITON_CACHE_DIR": "/tmp/triton_cache",
-        "TORCHINDUCTOR_CACHE_DIR": "/tmp/inductor_cache",
+        "SGLANG_DG_CACHE_DIR": "/tmp/deep_gemm",
     }
 
 
@@ -73,6 +71,7 @@ class DeepSeek_V4_1_Flash_LoRA_Recipe(DeepSeek_V4_1_Flash_Recipe):
     model_config_class: ClassVar[type[DeepSeek_V4_1_Flash_LoRA]] = (
         DeepSeek_V4_1_Flash_LoRA
     )
+    kernel_cache: bool = True
     docker_image: str = (
         "modalresearch/miles:dojo-deepseek-v41-lora-base@sha256:"
         "31b2eff51b95380627eba2c0294f9520c9f71ddc0a0a3f6cd44e8c239392e048"
