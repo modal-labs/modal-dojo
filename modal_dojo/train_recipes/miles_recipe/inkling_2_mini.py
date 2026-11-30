@@ -73,8 +73,9 @@ class Inkling_2_Mini_64k_Recipe(MilesRecipe):
     cpu: float | tuple[float, float] | None = 32.0
     download_cpu: float | None = 16.0
     download_memory: int | None = 128 * 1024
+    # Full model/optimizer saves are about 292 GiB; leave room for staging.
     train_function_kwargs: dict[str, Any] = field(
-        default_factory=lambda: {"ephemeral_disk": 512 * 1024}
+        default_factory=lambda: {"ephemeral_disk": 1024 * 1024}
     )
     max_retries: int = 0
 
@@ -104,7 +105,8 @@ class Inkling_2_Mini_64k_Recipe(MilesRecipe):
     sglang_disable_radix_cache: bool = True
     sglang_context_length: int = 65536
     sglang_max_running_requests: int | None = 1
-    sglang_server_concurrency: int | None = 8
+    # Miles multiplies concurrency by the eight TP1 inference replicas.
+    sglang_server_concurrency: int | None = 1
     sglang_chunked_prefill_size: int = 4096
     max_seq_len: int = 65536
     rollout_max_prompt_len: int = 16384
