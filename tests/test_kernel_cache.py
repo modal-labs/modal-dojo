@@ -1,4 +1,6 @@
-from modal_dojo import Kimi_K3_LoRA_64k_Recipe
+import pytest
+
+from modal_dojo import GLM_5_3_Flash_LoRA_Recipe, Kimi_K3_LoRA_64k_Recipe
 from modal_dojo.common import launcher_helpers as shared
 from modal_dojo.frameworks.miles import launcher
 from modal_dojo.train_recipes.miles_recipe.recipe import MilesRecipe
@@ -60,7 +62,23 @@ def test_sglang_cache_volume_is_named_after_the_image_tag(monkeypatch):
     )
 
 
-def test_kimi_k3_uses_the_kernel_cache_setting():
-    recipe = Kimi_K3_LoRA_64k_Recipe()
+@pytest.mark.parametrize(
+    "recipe_cls", [Kimi_K3_LoRA_64k_Recipe, GLM_5_3_Flash_LoRA_Recipe]
+)
+def test_recipes_use_the_kernel_cache_setting(recipe_cls):
+    recipe = recipe_cls()
     assert recipe.kernel_cache
-    assert not [key for key in recipe.environment if key.endswith("_CACHE_DIR")]
+    for key in ("TRITON_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR", "TILELANG_CACHE_DIR"):
+        assert key not in recipe.environment
+
+
+def test_image_files_are_restored_onto_the_volume(tmp_path, monkeypatch):
+    image, volume = tmp_path / "image", tmp_path / "volume"
+    image.mkdir()
+    (image / "kernels.lock").write_text("lock")
+    (volume / "triton").mkdir(parents=True)
+    monkeypatch.setattr(launcher, "_SGLANG_IMAGE_CACHE", str(image))
+    monkeypatch.setattr(launcher, "SGLANG_CACHE_PATH", volume)
+    launcher._restore_image_sglang_cache()
+    assert (volume / "kernels.lock").read_text() == "lock"
+    assert (volume / "triton").is_dir()

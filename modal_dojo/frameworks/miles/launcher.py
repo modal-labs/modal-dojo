@@ -235,7 +235,9 @@ def _build_miles_base_image(
     image = apply_source_overlays(image, recipe)
 
     if recipe.kernel_cache:
-        image = image.run_commands(f"rm -rf {SGLANG_CACHE_PATH}")
+        image = image.run_commands(
+            f"mkdir -p {SGLANG_CACHE_PATH} && mv {SGLANG_CACHE_PATH} {_SGLANG_IMAGE_CACHE}"
+        )
 
     if recipe.image_run_commands:
         image = image.run_commands(*recipe.image_run_commands)
@@ -267,6 +269,14 @@ def _build_miles_base_image(
     )
 
     return image
+
+
+_SGLANG_IMAGE_CACHE = f"{SGLANG_CACHE_PATH}-image"
+
+
+def _restore_image_sglang_cache() -> None:
+    """Copy the files the image ships in SGLang's cache directory onto the volume."""
+    shutil.copytree(_SGLANG_IMAGE_CACHE, SGLANG_CACHE_PATH, dirs_exist_ok=True)
 
 
 def _sglang_cache_volume(docker_image: str) -> Volume:
@@ -856,6 +866,9 @@ def build_miles_app(
                 environment,
                 required=miles.model_name == "kimi_k3",
             )
+
+        if miles.kernel_cache:
+            _restore_image_sglang_cache()
 
         cluster.start_ray()
 
