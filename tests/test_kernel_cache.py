@@ -1,38 +1,33 @@
-import json
-
-import pytest
-
-from modal_dojo.train_recipes.miles_recipe.recipe import MilesRecipe
+from modal_dojo.common import launcher_helpers as shared
 from modal_dojo.train_recipes.slime_recipe.recipe import SlimeRecipe
 
 
-@pytest.mark.parametrize("recipe_cls", [SlimeRecipe, MilesRecipe])
-def test_kernel_cache_sets_the_triton_cache_env_vars(recipe_cls):
-    assert recipe_cls()._fields().get("train_env_vars") is None
-    env = recipe_cls(kernel_cache=True, gpu_type="H200")._fields()["train_env_vars"]
-    assert env == {
-        "TRITON_CACHE_DIR": "/checkpoints/.kernel-cache/h200/triton",
+def test_kernel_cache_mounts_the_triton_cache_volume(monkeypatch):
+    monkeypatch.setattr(shared.Volume, "from_name", lambda name, **_: name)
+    _, _, volumes = shared.create_training_volumes(None, volume_prefix="run")
+    assert "/root/.triton/cache" not in volumes
+    _, _, volumes = shared.create_training_volumes(
+        None, volume_prefix="run", kernel_cache=True
+    )
+    assert volumes["/root/.triton/cache"] == "triton-cache"
+
+
+def test_kernel_cache_keeps_triton_on_the_volume():
+    assert shared.training_environment(SlimeRecipe()) == SlimeRecipe().environment
+    recipe = SlimeRecipe(kernel_cache=True)
+    assert shared.training_environment(recipe) == {
+        **SlimeRecipe().environment,
+        "TRITON_CACHE_DIR": "/root/.triton/cache",
         "TRITON_CACHE_AUTOTUNING": "1",
     }
-    args = recipe_cls(kernel_cache=True).cli_args()
-    assert "--kernel-cache" not in args
-    assert "TRITON_CACHE_DIR" in json.loads(args[args.index("--train-env-vars") + 1])
+    assert "--kernel-cache" not in recipe.cli_args()
 
 
-@pytest.mark.parametrize("recipe_cls", [SlimeRecipe, MilesRecipe])
-@pytest.mark.parametrize(
-    "given",
-    [
-        {"TRITON_CACHE_DIR": "/tmp/t", "A": "1"},
-        '{"TRITON_CACHE_DIR": "/tmp/t", "A": "1"}',
-    ],
-)
-def test_given_train_env_vars_win(recipe_cls, given):
-    env = recipe_cls(kernel_cache=True, train_env_vars=given)._fields()[
-        "train_env_vars"
-    ]
-    assert env == {
-        "TRITON_CACHE_DIR": "/tmp/t",
-        "TRITON_CACHE_AUTOTUNING": "1",
-        "A": "1",
+def test_recipe_environment_wins():
+    recipe = SlimeRecipe(
+        kernel_cache=True, environment={"TRITON_CACHE_AUTOTUNING": "0"}
+    )
+    assert shared.training_environment(recipe) == {
+        "TRITON_CACHE_DIR": "/root/.triton/cache",
+        "TRITON_CACHE_AUTOTUNING": "0",
     }

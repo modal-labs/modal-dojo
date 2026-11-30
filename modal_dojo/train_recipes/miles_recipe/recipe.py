@@ -30,7 +30,6 @@ from modal_dojo.train_recipes.base import (
 from modal_dojo.train_recipes.base import (
     BaseTrainRecipe,
     _apply_loss_type_fields,
-    with_kernel_cache,
 )
 from modal_dojo.train_recipes.gpu_allocation import (
     resolve_gpu_allocation,
@@ -43,7 +42,6 @@ from modal_dojo.train_recipes.validation import (
 )
 
 _MILES_SKIP = {
-    "kernel_cache",
     "environment",
     "async_mode",
     "miles_model_script",
@@ -485,9 +483,6 @@ class MilesRecipe(BaseTrainRecipe):
             Keyword arguments for tokenizer ``apply_chat_template``, passed as JSON.
         train_env_vars:
             Env vars for the training processes, passed as inline JSON.
-        kernel_cache:
-            Keep Triton's compiled kernels and autotune results on the checkpoints
-            volume, so later runs reuse them.
         multimodal_keys:
             Multimodal dataset columns passed as JSON.
         substep_timing:
@@ -727,7 +722,6 @@ class MilesRecipe(BaseTrainRecipe):
     sglang_config: dict | str | None = None
     apply_chat_template_kwargs: str | dict = ""
     train_env_vars: dict | str | None = None
-    kernel_cache: bool = False
     multimodal_keys: dict | str | None = None
 
     # ── Validators ───────────────────────────────────────────────────────────
@@ -927,10 +921,6 @@ class MilesRecipe(BaseTrainRecipe):
         model: ModelConfig | None = None,
     ) -> dict[str, Any]:
         fields = self._field_values()
-        if self.kernel_cache:
-            fields["train_env_vars"] = with_kernel_cache(
-                self.train_env_vars, self.gpu_type
-            )
         if model is not None:
             self.validate_model_parallelism(model)
             for k, v in self._model_to_fields(model).items():

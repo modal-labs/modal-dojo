@@ -35,7 +35,6 @@ from modal_dojo.train_recipes.base import (
 from modal_dojo.train_recipes.base import (
     BaseTrainRecipe,
     _apply_loss_type_fields,
-    with_kernel_cache,
 )
 from modal_dojo.train_recipes.gpu_allocation import (
     resolve_gpu_allocation,
@@ -438,8 +437,8 @@ class SlimeRecipe(BaseTrainRecipe):
         train_env_vars:
             Env vars for the training processes, passed as inline JSON.
         kernel_cache:
-            Keep Triton's compiled kernels and autotune results on the checkpoints
-            volume, so later runs reuse them.
+            Keep Triton's compiled kernels and autotune results on the
+            ``triton-cache`` volume, so later runs reuse them.
         multimodal_keys:
             Multimodal dataset columns passed as JSON.
         sglang_cuda_graph_backend_prefill:
@@ -837,10 +836,6 @@ class SlimeRecipe(BaseTrainRecipe):
         model: "ModelConfig | None" = None,
     ) -> dict[str, Any]:
         fields = self._field_values()
-        if self.kernel_cache:
-            fields["train_env_vars"] = with_kernel_cache(
-                self.train_env_vars, self.gpu_type
-            )
         if (
             self.colocate
             and self.loss_type != "sft_loss"
