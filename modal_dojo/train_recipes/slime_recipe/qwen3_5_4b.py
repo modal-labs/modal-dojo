@@ -12,6 +12,7 @@ from modal_dojo.train_recipes.slime_recipe.recipe import (
 class Qwen3_5_4B_Recipe(SlimeRecipe):
     """Qwen3.5-4B recipe."""
 
+    kernel_cache: bool = True
     loss_mask_type: SlimeLossMaskType = "qwen3_5"
     optimizer_cpu_offload: bool = True
     overlap_cpu_optimizer_d2h_h2d: bool = True
