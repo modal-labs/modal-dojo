@@ -15,6 +15,7 @@ class Qwen3_5_4B_Miles_Recipe(MilesRecipe):
     model_config_class: ClassVar[type[ModelConfig]] = Qwen3_5_4B
     sft_supported: ClassVar[bool] = False
 
+    kernel_cache: bool = True
     miles_model_name: str = "qwen3.5-4B"
     optimizer_cpu_offload: bool = True
     overlap_cpu_optimizer_d2h_h2d: bool = True
