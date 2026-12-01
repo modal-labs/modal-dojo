@@ -15,6 +15,7 @@ class Qwen3_6_35B_Recipe(SlimeRecipe):
     """Qwen3.6-35B-A3B recipe."""
 
     kernel_cache: bool = True
+    distributed_timeout_minutes: int = 30
     loss_mask_type: SlimeLossMaskType = "qwen3_5"
     gpu_type: str = "B300"
     colocate: bool = False
