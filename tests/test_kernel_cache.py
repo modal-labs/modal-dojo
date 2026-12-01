@@ -2,6 +2,7 @@ import pytest
 
 from modal_dojo import (
     DeepSeek_V4_1_Flash_LoRA_Recipe,
+    GLM_5_3_Flash_LoRA_256k_Recipe,
     GLM_5_3_Flash_LoRA_Recipe,
     Kimi_K3_LoRA_64k_Recipe,
 )
@@ -71,6 +72,7 @@ def test_sglang_cache_volume_is_named_after_the_image_tag(monkeypatch):
     [
         Kimi_K3_LoRA_64k_Recipe,
         GLM_5_3_Flash_LoRA_Recipe,
+        GLM_5_3_Flash_LoRA_256k_Recipe,
         DeepSeek_V4_1_Flash_LoRA_Recipe,
     ],
 )
