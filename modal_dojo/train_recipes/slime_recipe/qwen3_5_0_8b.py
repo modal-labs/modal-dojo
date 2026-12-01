@@ -12,6 +12,7 @@ from modal_dojo.train_recipes.slime_recipe.recipe import (
 class Qwen3_5_0_8B_Recipe(SlimeRecipe):
     """Qwen3.5-0.8B recipe."""
 
+    kernel_cache: bool = True
     loss_mask_type: SlimeLossMaskType = "qwen3_5"
     sglang_mem_fraction_static: float = 0.78
     attention_backend: str = "flash"
