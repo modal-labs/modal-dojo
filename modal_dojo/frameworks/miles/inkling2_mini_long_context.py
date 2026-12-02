@@ -2,6 +2,9 @@
 
 from functools import lru_cache
 
+_PR_SET_PTRACER = 0x59616D61
+_PR_SET_PTRACER_ANY = -1
+
 
 @lru_cache(maxsize=1)
 def _flex_compiled():
@@ -21,6 +24,17 @@ def _flex_compiled():
             return compiled(*args, **kwargs)
 
     return run
+
+
+def share_expandable_segments() -> None:
+    """Let colocated engines import this trainer's CUDA memory."""
+    import ctypes
+    import os
+
+    if "expandable_segments:True" in os.environ.get("PYTORCH_ALLOC_CONF", ""):
+        ctypes.CDLL(None).prctl(
+            _PR_SET_PTRACER, ctypes.c_ulong(_PR_SET_PTRACER_ANY), 0, 0, 0
+        )
 
 
 def report_train(function):

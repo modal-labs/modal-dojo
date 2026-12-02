@@ -29,8 +29,10 @@ def substitutions(target: str) -> list[tuple[str, str]]:
                 (
                     "logger = logging.getLogger(__name__)",
                     f"from {MODULE} import report_train as _dojo_report_train\n"
+                    f"from {MODULE} import share_expandable_segments as _dojo_share_segments\n"
                     "from modal_dojo.common.timing_recorder import time_phase as _dojo_phase\n"
                     "from modal_dojo.frameworks.miles.phase_reporting import report_step_event as _dojo_step_event\n\n"
+                    "_dojo_share_segments()\n\n"
                     "logger = logging.getLogger(__name__)",
                 ),
                 ("    def train(\n", "    @_dojo_report_train\n    def train(\n"),
