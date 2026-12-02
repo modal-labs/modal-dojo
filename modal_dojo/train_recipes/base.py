@@ -29,6 +29,7 @@ HF_CACHE_PATH = PurePosixPath("/root/.cache/huggingface")
 DATA_PATH = PurePosixPath("/data")
 CHECKPOINTS_PATH = PurePosixPath("/checkpoints")
 TRITON_CACHE_PATH = PurePosixPath("/root/.triton/cache")
+SGLANG_CACHE_PATH = PurePosixPath("/root/.cache/sglang")
 
 
 def _safe_data_key(cache_key: str) -> str:

@@ -34,11 +34,6 @@ _DOCKER_IMAGE = (
     "57d24d92d66acbef489fed0a8c5199b9b35c767f39dd4407bf866e2cbfb7fb21"
 )
 
-# Reuse compiled kernels only within the same image version.
-_KERNEL_CACHE_ROOT = (
-    f"/checkpoints/.kernel-cache/{_DOCKER_IMAGE.partition('@')[0].split(':')[-1]}"
-)
-
 
 def _image_patches() -> list[str]:
     return [
@@ -57,6 +52,7 @@ class Kimi_K3_LoRA_Recipe(MilesRecipe):
 
     model_config_class: ClassVar[type[ModelConfig]] = Kimi_K3
 
+    kernel_cache: bool = True
     docker_image: str = _DOCKER_IMAGE
     image_run_commands: list[str] = field(default_factory=_image_patches)
     gpu_type: str = "B300"
@@ -84,10 +80,6 @@ class Kimi_K3_LoRA_Recipe(MilesRecipe):
             "NCCL_TIMEOUT": "3600",
             # Dequantize on read to avoid an intermediate BF16 HF checkpoint.
             "CONVERT_DEQUANT_MXFP4": "1",
-            "TRITON_CACHE_DIR": f"{_KERNEL_CACHE_ROOT}/triton",
-            "TORCHINDUCTOR_CACHE_DIR": f"{_KERNEL_CACHE_ROOT}/torchinductor",
-            "TILELANG_CACHE_DIR": f"{_KERNEL_CACHE_ROOT}/tilelang",
-            "SGLANG_CACHE_DIR": f"{_KERNEL_CACHE_ROOT}/sglang",
             "SGLANG_JIT_ROUTE_RADIX": "1",
             # sglang's membind pins the whole host backup to one NUMA node,
             # which cannot hold it.

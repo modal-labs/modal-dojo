@@ -15,7 +15,7 @@ from modal_dojo.train_recipes.miles_recipe.deepseek_v41_flash import (
 )
 
 # TODO: Use a released image once Miles #4205 and SGLang #45231 are included.
-MILES_LORA_COMMIT = "6c8e2378cfe3dc5f99633e9719a80586dac86683"
+MILES_LORA_COMMIT = "629fd1397ac3aed02a30a0637539f43912db9efd"
 SGLANG_LORA_COMMIT = "34033fe90b90f1bb64e63337268beada57f21f84"
 
 
@@ -54,9 +54,7 @@ def _lora_environment() -> dict[str, str]:
         "MKL_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1",
         "DOJO_SGLANG_WEIGHTS_DISK_BACKUP_DIR": "/root/sglang_weights_offload",
-        "TILELANG_CACHE_DIR": "/tmp/tilelang_cache",
-        "TRITON_CACHE_DIR": "/tmp/triton_cache",
-        "TORCHINDUCTOR_CACHE_DIR": "/tmp/inductor_cache",
+        "SGLANG_DG_CACHE_DIR": "/tmp/deep_gemm",
     }
 
 
@@ -73,6 +71,7 @@ class DeepSeek_V4_1_Flash_LoRA_Recipe(DeepSeek_V4_1_Flash_Recipe):
     model_config_class: ClassVar[type[DeepSeek_V4_1_Flash_LoRA]] = (
         DeepSeek_V4_1_Flash_LoRA
     )
+    kernel_cache: bool = True
     docker_image: str = (
         "modalresearch/miles:dojo-deepseek-v41-lora-base@sha256:"
         "31b2eff51b95380627eba2c0294f9520c9f71ddc0a0a3f6cd44e8c239392e048"
