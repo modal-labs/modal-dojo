@@ -148,9 +148,8 @@ class Inkling_2_Mini_64k_Recipe(MilesRecipe):
 class Inkling_2_Mini_256k_Recipe(Inkling_2_Mini_64k_Recipe):
     """Full-parameter GRPO, 262,144-token episodes, 1 node × 8 B300 GPUs."""
 
-    rollout_batch_size: int = 4
     n_samples_per_prompt: int = 4
-    global_batch_size: int = 16
+    global_batch_size: int = 32
     train_env_vars: dict | str | None = field(
         default_factory=lambda: {
             "PYTORCH_ALLOC_CONF": "garbage_collection_threshold:0.8",
@@ -158,8 +157,8 @@ class Inkling_2_Mini_256k_Recipe(Inkling_2_Mini_64k_Recipe):
             "INKLING2_RESIDUAL_CHUNK": "8192",
         }
     )
-    sglang_max_running_requests: int | None = 2
-    sglang_server_concurrency: int | None = 2
+    sglang_max_running_requests: int | None = 4
+    sglang_server_concurrency: int | None = 4
     max_tokens_per_gpu: MicroBatchSize = 262144
     max_seq_len: int = 262144
     seq_length: int = 262144
