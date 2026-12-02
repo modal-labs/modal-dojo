@@ -34,6 +34,7 @@ class Inkling_2_Mini_64k_Recipe(MilesRecipe):
     """Full-parameter GRPO, 65,536-token episodes, 1 node × 8 B300 GPUs."""
 
     model_config_class: ClassVar[type[ModelConfig]] = Inkling_2_Mini
+    _TRAINER_SHARES_EXPANDABLE_SEGMENTS: ClassVar[bool] = True
     _SKIP_FIELDS: ClassVar[frozenset[str]] = MilesRecipe._SKIP_FIELDS | {
         "attention_dropout",
         "hidden_dropout",
@@ -152,7 +153,7 @@ class Inkling_2_Mini_256k_Recipe(Inkling_2_Mini_64k_Recipe):
     global_batch_size: int = 32
     train_env_vars: dict | str | None = field(
         default_factory=lambda: {
-            "PYTORCH_ALLOC_CONF": "garbage_collection_threshold:0.8",
+            "PYTORCH_ALLOC_CONF": "expandable_segments:True",
             "INKLING2_ATTENTION_BUCKET": "32768",
             "INKLING2_RESIDUAL_CHUNK": "8192",
         }
