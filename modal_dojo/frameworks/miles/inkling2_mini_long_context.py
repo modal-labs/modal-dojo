@@ -27,7 +27,7 @@ def _flex_compiled():
 
 
 def share_expandable_segments() -> None:
-    """Let colocated engines import this trainer's CUDA memory under expandable segments."""
+    """Let colocated engines import this trainer's CUDA memory."""
     import ctypes
     import os
 
