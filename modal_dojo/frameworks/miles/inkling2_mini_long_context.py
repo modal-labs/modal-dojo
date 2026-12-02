@@ -1,9 +1,4 @@
-"""Bound Inkling 2 Mini intermediates without changing its loop or policy loss.
-
-Torch and Miles are runtime dependencies of the pinned image, not of Dojo.
-The native BF16/FP32 head, softcap, attention masks and residual equations are
-preserved; chunks only bound temporary tensors and checkpoint recomputation.
-"""
+"""Chunked Inkling 2 Mini intermediates for long-context TorchTitan training."""
 
 from functools import lru_cache
 
@@ -43,7 +38,7 @@ def share_expandable_segments() -> None:
 
 
 def report_train(function):
-    """Give TorchTitan the same actor timing lane as Dojo's Megatron runs."""
+    """Report actor training time as Dojo's Megatron runs do."""
     from functools import wraps
 
     from modal_dojo.common.timing_recorder import recording_lane_on_reporting_rank
@@ -65,7 +60,7 @@ def report_train(function):
 
 
 def prepare_bf16(model_name, revision, destination):
-    """Publish a complete, revision-specific BF16 copy for both runtimes."""
+    """Write a BF16 copy of the pinned revision for the trainer and engines."""
     import json
     from pathlib import Path
     import shutil
@@ -119,7 +114,7 @@ def prepare_bf16(model_name, revision, destination):
 
 
 def token_scores(model, hidden, tokens):
-    """Retain the native FSDP head and its FP32 projection/softcap in chunks."""
+    """Score tokens through the native FP32 softcapped head in chunks."""
     from modal_dojo.frameworks.miles.inkling2_long_context import stream_token_scores
 
     cap = model.final_logit_softcapping
@@ -143,11 +138,7 @@ def token_scores(model, hidden, tokens):
 
 
 def softcapped_swiglu(gate, up, gate_cap, up_cap, *, chunk_size=65536):
-    """Bound native FP32 expert-activation temporaries, including recomputation.
-
-    Expert dispatch can concentrate millions of routed tokens on one rank.
-    Preserve both softcaps and the sigmoid of the uncapped gate in FP32.
-    """
+    """Chunk the FP32 softcapped expert activation."""
     import torch
     from torch.utils.checkpoint import checkpoint
 
@@ -173,7 +164,7 @@ def softcapped_swiglu(gate, up, gate_cap, up_cap, *, chunk_size=65536):
 
 
 def message_controller(module, destination, message, *, chunk_size=65536):
-    """Bound cross-pass controller temporaries without changing token mixing."""
+    """Chunk the cross-pass message controller."""
     import torch
     from torch.nn import functional as F
     from torch.utils.checkpoint import checkpoint
@@ -209,13 +200,7 @@ def message_controller(module, destination, message, *, chunk_size=65536):
 
 
 def feed_forward(module, hidden, docs, *, chunk_size=65536):
-    """Bound routed expert buffers while keeping EP collectives in lockstep.
-
-    Every rank must execute the same number of chunks, including when its
-    trajectory is shorter. Cache the count for outer checkpoint recomputation.
-    Miles' RL config freezes expert bias and disables auxiliary router losses;
-    routing and expert computation are then independent for each token.
-    """
+    """Chunk routed expert buffers with the same chunk count on every rank."""
     import torch
     import torch.distributed as dist
     from torch.utils.checkpoint import checkpoint
@@ -252,12 +237,7 @@ def feed_forward(module, hidden, docs, *, chunk_size=65536):
 
 
 def block_attn_res(blocks, partial, query, *, partial_addend=None, chunk_size=None):
-    """Keep residual stacks below the CUDA int32-index limit, including backward.
-
-    Miles #4981 uses a contraction-1 bmm whose torch 2.14 native backward
-    overflows above 2**31 stacked elements. Token-wise residual mixing is
-    independent across chunks, including the loop's cross-pass message bank.
-    """
+    """Chunk residual mixing to stay below the CUDA int32-index limit."""
     import torch
     from torch.utils.checkpoint import checkpoint
     from miles.backends.torchtitan_utils.models.inkling2.layers import (
@@ -299,7 +279,7 @@ def block_attn_res(blocks, partial, query, *, partial_addend=None, chunk_size=No
 
 
 def relative_attention(q, k, v, r, projection, docs, *, window, scale, chunk_size=4096):
-    """Chunk queries and relative logits; retain every causal same-document key."""
+    """Chunk attention queries and relative logits."""
     import os
 
     import torch

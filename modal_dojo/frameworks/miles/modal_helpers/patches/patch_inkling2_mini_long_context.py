@@ -1,13 +1,6 @@
-"""Wire bounded intermediates into the pinned Miles #4981 TorchTitan model.
+"""Patch the pinned Miles TorchTitan Inkling 2 Mini model to chunk its intermediates."""
 
-TODO: drop these substitutions when upstream streams the native FP32 softcapped
-head and chunks attention, residual and expert-activation intermediates. The
-residual split also avoids torch 2.14's contraction-1 bmm backward overflow
-above 2**31 elements:
-https://github.com/radixark/miles/pull/4981#issuecomment-7126851959
-
-Image: radixark/miles:inkling-2-mini@sha256:fd701e76034c497b2c9d14fed51dc54c7f98a75daf4b8ba32a03cfc69990fb17
-"""
+# TODO: drop when upstream chunks these: https://github.com/radixark/miles/pull/4981#issuecomment-7126851959
 
 from pathlib import Path
 
