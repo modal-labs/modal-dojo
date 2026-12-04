@@ -3,6 +3,7 @@ from __future__ import annotations
 from importlib import import_module
 
 _EXPORTS = {
+    "SpindleRecipe": ("modal_dojo.train_recipes.spindle_recipe", "SpindleRecipe"),
     "Beam_1_0_501B_A23B_LoRA_256k_Recipe": (
         "modal_dojo.train_recipes.miles_recipe",
         "Beam_1_0_501B_A23B_LoRA_256k_Recipe",
@@ -35,7 +36,13 @@ _EXPORTS = {
         "modal_dojo.common.metric_mirror",
         "DashboardMetricConfig",
     ),
+    "Budget": ("modal_dojo.common.budget", "Budget"),
     "DatasetConfig": ("modal_dojo.common.dataset", "DatasetConfig"),
+    "Environment": ("modal_dojo.common.environment", "Environment"),
+    "ManagedTrainConfig": (
+        "modal_dojo.common.managed_train",
+        "ManagedTrainConfig",
+    ),
     "Endpoint": ("modal_dojo.common.endpoint", "Endpoint"),
     "Sandbox": ("modal_dojo.common.sandbox", "Sandbox"),
     "SandboxResult": ("modal_dojo.common.sandbox", "SandboxResult"),
@@ -102,6 +109,11 @@ _EXPORTS = {
     ),
     "ModelArchitecture": ("modal_dojo.common.models", "ModelArchitecture"),
     "ModelConfig": ("modal_dojo.common.models", "ModelConfig"),
+    "Inkling_2_Small": ("modal_dojo.common.models", "Inkling_2_Small"),
+    "Inkling_2_Small_LoRA_256k_Recipe": (
+        "modal_dojo.train_recipes.miles_recipe",
+        "Inkling_2_Small_LoRA_256k_Recipe",
+    ),
     "Inkling_Small": ("modal_dojo.common.models", "Inkling_Small"),
     "Inkling_Small_LoRA": ("modal_dojo.common.models", "Inkling_Small_LoRA"),
     "Inkling_Small_Recipe": (
@@ -196,6 +208,10 @@ _EXPORTS = {
         "modal_dojo.train_recipes.slime_recipe",
         "Qwen3_8_27B_Recipe",
     ),
+    "Qwen3_8_27B_Miles_LoRA_Recipe": (
+        "modal_dojo.train_recipes.miles_recipe",
+        "Qwen3_8_27B_Miles_LoRA_Recipe",
+    ),
     "Qwen3_VL_8B": ("modal_dojo.common.models", "Qwen3_VL_8B"),
     "Qwen3_VL_8B_Recipe": (
         "modal_dojo.train_recipes.slime_recipe",
@@ -226,6 +242,7 @@ _EXPORTS = {
 }
 
 __all__ = [
+    "SpindleRecipe",
     "Beam_1_0_501B_A23B_LoRA_256k_Recipe",
     "Beam_1_0_501B_A23B",
     "Beam_1_0_501B_A23B_LoRA",
@@ -237,7 +254,10 @@ __all__ = [
     "convert_megatron_checkpoint_to_hf",
     "convert_native_lora_checkpoint_to_peft",
     "DashboardMetricConfig",
+    "Budget",
     "DatasetConfig",
+    "Environment",
+    "ManagedTrainConfig",
     "Endpoint",
     "Sandbox",
     "SandboxResult",
@@ -273,6 +293,8 @@ __all__ = [
     "ModalCaptureError",
     "ModelArchitecture",
     "ModelConfig",
+    "Inkling_2_Small",
+    "Inkling_2_Small_LoRA_256k_Recipe",
     "Inkling_Small",
     "Inkling_Small_LoRA",
     "Inkling_Small_Recipe",
@@ -309,6 +331,7 @@ __all__ = [
     "Qwen3_6_27B",
     "Qwen3_6_27B_Recipe",
     "Qwen3_8_27B",
+    "Qwen3_8_27B_Miles_LoRA_Recipe",
     "Qwen3_8_27B_Recipe",
     "Qwen3_ASR_1_7B",
     "Qwen3_ASR_1_7B_Recipe",

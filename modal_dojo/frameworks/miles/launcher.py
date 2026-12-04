@@ -76,6 +76,8 @@ from modal_dojo.train_recipes.miles_recipe.recipe import (
     HF_CACHE_PATH,
     MilesRecipe,
 )
+from modal_dojo.common.budget import driver_budget_env
+from modal_dojo.common.budget_stop_patch import encoded_patch as budget_stop_patch
 from modal_dojo.common.patches import _MEGATRON_PATCHES, encode_patch
 from modal_dojo.frameworks.miles.modal_helpers.utils import (
     build_train_cmd,
@@ -111,6 +113,7 @@ _PATCH_ROLLOUT_STATUS_B64 = encode_patch(
 )
 _PATCH_ADVANTAGE_DIST_B64 = encode_patch("patch_advantage_distribution", _MILES_PATCHES)
 _PATCH_SUBSTEP_TIMING_B64 = encode_patch("patch_substep_timing", _MILES_PATCHES)
+_PATCH_BUDGET_STOP_B64 = budget_stop_patch(MILES_ROOT)
 _PATCH_ZERO_STD_B64 = encode_patch("patch_zero_std_metrics", _MILES_PATCHES)
 
 _REPORTING_PATCH_COMMANDS = (
@@ -166,6 +169,12 @@ def _unresumable_save_dirs(save_root: str) -> list[str]:
         and os.path.isdir(os.path.join(save_root, name))
         and not _is_resumable_checkpoint(os.path.join(save_root, name))
     )
+
+
+def _require_bridge_ref_load(ref_load: str) -> None:
+    """Raise when a bridge-mode ``ref_load`` is missing or empty."""
+    if not (os.path.isdir(ref_load) and os.listdir(ref_load)):
+        raise RuntimeError(f"ref_load {ref_load!r} is missing or empty")
 
 
 def _build_miles_base_image(
@@ -329,6 +338,10 @@ def apply_source_overlays(image: Image, miles: MilesRecipe) -> Image:
             f"echo {_PATCH_SUBSTEP_TIMING_B64} | base64 -d | python3"
             " || echo 'WARNING: substep timing patch did not apply to the"
             " miles_git_ref checkout; substep timings will be missing'",
+        )
+    if miles.budget is not None:
+        image = image.run_commands(
+            f"echo {_PATCH_BUDGET_STOP_B64} | base64 -d | python3"
         )
     return image
 
@@ -710,6 +723,7 @@ def build_miles_app(
         framework_status_url: str = "",
         framework_status_token: str = "",
     ):
+        started_at = time.time()
         cluster, modal_app_id, modal_app_url = await start_training_cluster(
             miles,
             (hf_cache_volume, data_volume, checkpoints_volume),
@@ -838,6 +852,9 @@ def build_miles_app(
 
             os.makedirs(save_root, exist_ok=True)
 
+            if miles.megatron_to_hf_mode == "bridge" and miles.ref_load:
+                _require_bridge_ref_load(miles.ref_load)
+
             hf_ref: str | None = None
             if model and miles.megatron_to_hf_mode == "bridge" and not miles.ref_load:
                 from huggingface_hub import snapshot_download
@@ -952,6 +969,7 @@ def build_miles_app(
                 extra_env={
                     "MODAL_DOJO_TRAINING_RUN_ID": training_run_id,
                     "MODAL_DOJO_CHECKPOINTS_VOLUME_NAME": checkpoints_volume_name,
+                    **driver_budget_env(miles, started_at=started_at),
                     **shared.training_reporting_env(
                         miles, model, app_name, framework_status_url
                     ),

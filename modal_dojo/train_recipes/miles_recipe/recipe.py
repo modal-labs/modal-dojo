@@ -6,6 +6,7 @@ import modal
 from pydantic import ConfigDict, model_validator
 from pydantic.dataclasses import dataclass
 
+from modal_dojo.common.budget import Budget, validate_recipe_budget
 from modal_dojo.common.dataset import DatasetConfig
 from modal_dojo.common.errors import DojoConfigError
 from modal_dojo.common.metric_mirror import DashboardMetricConfig
@@ -77,6 +78,7 @@ _MILES_SKIP = {
     "custom_megatron_before_train_step_hook",
     "train_function_kwargs",
     "max_retries",
+    "budget",
     # Conversion-only parallelism and scratch: launcher-side, never forwarded to
     # the miles CLI.
     "conversion_tensor_model_parallel_size",
@@ -481,6 +483,8 @@ class MilesRecipe(BaseTrainRecipe):
         max_retries:
             Modal retries for the training function. Each retry resumes from
             the last checkpoint.
+        budget:
+            Save and stop once this ``Budget`` runs out.
         capture_trace:
             Attach sampled per-request execution traces to recorded rollouts.
         trace_sample_limit:
@@ -722,6 +726,7 @@ class MilesRecipe(BaseTrainRecipe):
     image_env: dict[str, str] = field(default_factory=dict)
     train_function_kwargs: dict[str, Any] = field(default_factory=dict)
     max_retries: int = 10
+    budget: Budget | None = None
     substep_timing: Literal["auto", "off"] = "auto"
 
     # ── Per-sample execution tracing (dashboard timeline) ───────────────────
@@ -786,6 +791,7 @@ class MilesRecipe(BaseTrainRecipe):
         validate_multi_node_gpu_count(resolve_gpu_allocation(self), self.gpu_type)
         validate_expandable_segments_env(self, "miles")
         validate_loss_and_sampling_args(self, "miles")
+        validate_recipe_budget(self)
         return self
 
     @model_validator(mode="after")
@@ -1012,6 +1018,9 @@ class MilesRecipe(BaseTrainRecipe):
             GLM_5_3_Flash_LoRA_Recipe,
         )
         from modal_dojo.common.models.inkling_small import Inkling_Small_LoRA
+        from modal_dojo.train_recipes.miles_recipe.inkling_2_small import (
+            Inkling_2_Small_LoRA_256k_Recipe,
+        )
         from modal_dojo.train_recipes.miles_recipe.inkling import (
             Inkling_Small_LoRA_Recipe,
             Inkling_Small_Recipe,
@@ -1028,6 +1037,9 @@ class MilesRecipe(BaseTrainRecipe):
         from modal_dojo.train_recipes.miles_recipe.qwen3_5_4b import (
             Qwen3_5_4B_Miles_Recipe,
         )
+        from modal_dojo.train_recipes.miles_recipe.qwen3_8_27b import (
+            Qwen3_8_27B_Miles_LoRA_Recipe,
+        )
 
         from modal_dojo.common.models.beam import Beam_1_0_501B_A23B_LoRA
         from modal_dojo.train_recipes.miles_recipe.beam_256k import (
@@ -1042,6 +1054,8 @@ class MilesRecipe(BaseTrainRecipe):
             return Muse_Spark_Open_64k_Recipe()
         if model_config.model_name == "Qwen/Qwen3.5-4B":
             return Qwen3_5_4B_Miles_Recipe()
+        if model_config.model_name == "Qwen/Qwen3.8-27B":
+            return Qwen3_8_27B_Miles_LoRA_Recipe()
         if model_config.model_name == "moonshotai/Moonlight-16B-A3B-Instruct":
             return Moonlight_16B_A3B_Recipe()
         if model_config.model_name == "deepseek-ai/DeepSeek-V4.1-Flash-1017":
@@ -1056,6 +1070,8 @@ class MilesRecipe(BaseTrainRecipe):
             return Gemma4_26B_A4B_Recipe()
         if model_config.model_name == "moonshotai/Kimi-K3":
             return Kimi_K3_LoRA_Recipe()
+        if model_config.model_name == "thinkingmachines/Inkling-2-Small":
+            return Inkling_2_Small_LoRA_256k_Recipe()
         if isinstance(model_config, Inkling_Small_LoRA):
             return Inkling_Small_LoRA_Recipe()
         if model_config.model_name == "thinkingmachines/Inkling-Small":
