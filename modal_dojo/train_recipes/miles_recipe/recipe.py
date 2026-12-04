@@ -41,6 +41,19 @@ from modal_dojo.train_recipes.validation import (
     validate_loss_and_sampling_args,
 )
 
+_MILES_SGLANG_1_DIGEST = (
+    "sha256:fa8ab6f43187ecb837fc6c0597dae6d2464986378a47b7e9c82acb15a8c79d47"
+)
+_MILES_SGLANG_1_IMAGE = (
+    f"modalresearch/miles:dojo-dev-202612032035@{_MILES_SGLANG_1_DIGEST}"
+)
+
+_SGLANG_1_FLAG_RENAMES = {
+    "sglang_cuda_graph_bs": "sglang_cuda_graph_bs_decode",
+    "sglang_cuda_graph_max_bs": "sglang_cuda_graph_max_bs_decode",
+    "sglang_mamba_scheduler_strategy": "sglang_mamba_radix_cache_strategy",
+}
+
 _MILES_SKIP = {
     "environment",
     "async_mode",
@@ -205,6 +218,8 @@ class MilesRecipe(BaseTrainRecipe):
 
         sglang_mem_fraction_static:
             Fraction of GPU memory sglang reserves for weights + KV cache.
+        sglang_attn_dp_size:
+            Attention data-parallel width on SGLang 1.0.
         sglang_enable_dp_attention:
             Enable data-parallel attention across engine ranks.
         sglang_dp_size:
@@ -221,6 +236,10 @@ class MilesRecipe(BaseTrainRecipe):
             SGLang attention kernel backend. The server selects one when unset.
         sglang_disable_cuda_graph:
             Run the engines in eager mode instead of capturing CUDA graphs.
+        sglang_disable_decode_cuda_graph:
+            Disable CUDA graph capture for decoding on SGLang 1.0.
+        sglang_disable_prefill_cuda_graph:
+            Disable CUDA graph capture for prefill on SGLang 1.0.
         sglang_disable_overlap_schedule:
             Disable sglang's overlapped scheduler.
         sglang_disable_radix_cache:
@@ -556,6 +575,7 @@ class MilesRecipe(BaseTrainRecipe):
 
     # ── SGLang rollout engine ──────────────────────────────────────────────
     sglang_mem_fraction_static: float = 0.75
+    sglang_attn_dp_size: int | None = None
     sglang_enable_dp_attention: bool = False
     sglang_dp_size: int | None = None
     sglang_ep_size: int | None = None
@@ -564,6 +584,8 @@ class MilesRecipe(BaseTrainRecipe):
     sglang_cuda_graph_bs: list[int] | None = None
     sglang_attention_backend: str | None = None
     sglang_disable_cuda_graph: bool = False
+    sglang_disable_decode_cuda_graph: bool = False
+    sglang_disable_prefill_cuda_graph: bool = False
     sglang_disable_overlap_schedule: bool = False
     sglang_disable_radix_cache: bool = False
     no_offload_train: bool = False
@@ -691,10 +713,7 @@ class MilesRecipe(BaseTrainRecipe):
     )
     async_mode: bool = False
     metrics: MetricConfig | None = field(default_factory=DashboardMetricConfig)
-    docker_image: str = (
-        "modalresearch/miles:dojo-dev-202609151226-1@sha256:"
-        "40ebcf16b3f21ed844264bf939f0ffd12ed7e61859b2d4d5cf5ac831a6348cdc"
-    )
+    docker_image: str = _MILES_SGLANG_1_IMAGE
     image_overlay: Callable[[modal.Image], modal.Image] | None = None
     local_miles: str | None = None
     miles_git_ref: str | None = None
@@ -912,6 +931,34 @@ class MilesRecipe(BaseTrainRecipe):
 
     # ── Internal ──────────────────────────────────────────────────────────────
 
+    def _uses_sglang_1_image(self) -> bool:
+        return self.docker_image.endswith(f"@{_MILES_SGLANG_1_DIGEST}")
+
+    def _uses_sglang_1_flags(self) -> bool:
+        return self._uses_sglang_1_image() and not self.sglang_git_ref
+
+    def _normalize_image_overrides(self) -> None:
+        """Translate legacy overrides before Miles reads the materialized YAML."""
+        if not self._uses_sglang_1_image() or not isinstance(self.extra_config, dict):
+            return
+        overrides = dict(self.extra_config)
+        if "rollout_max_context_len" in overrides:
+            overrides.setdefault(
+                "max_seq_len", overrides.pop("rollout_max_context_len")
+            )
+        if self._uses_sglang_1_flags():
+            for old, new in _SGLANG_1_FLAG_RENAMES.items():
+                if old in overrides:
+                    overrides.setdefault(new, overrides.pop(old))
+            # These legacy flags expand or combine. Absorb their YAML values
+            # into the fields so the CLI translation sees each value once.
+            for key in ("sglang_disable_cuda_graph", "sglang_enable_dp_attention"):
+                if key in overrides:
+                    setattr(self, key, overrides.pop(key))
+            if self.sglang_enable_dp_attention and "sglang_dp_size" in overrides:
+                self.sglang_dp_size = overrides.pop("sglang_dp_size")
+        self.extra_config = overrides
+
     def _fields(
         self,
         dataset: DatasetConfig | None = None,
@@ -956,6 +1003,25 @@ class MilesRecipe(BaseTrainRecipe):
         if self.metrics is not None:
             fields.update(self._metrics_to_fields(self.metrics))
         out = self._emit_fields(fields)
+        overrides = self._escape_hatch_values()
+        if self._uses_sglang_1_image():
+            if "rollout_max_context_len" in out and "max_seq_len" not in overrides:
+                out["max_seq_len"] = out["rollout_max_context_len"]
+            out.pop("rollout_max_context_len", None)
+        if self._uses_sglang_1_flags():
+            for old, new in _SGLANG_1_FLAG_RENAMES.items():
+                if old in out and new not in overrides:
+                    out[new] = out[old]
+                out.pop(old, None)
+            if out.pop("sglang_disable_cuda_graph", False):
+                out["sglang_disable_decode_cuda_graph"] = True
+                out["sglang_disable_prefill_cuda_graph"] = True
+            if out.pop("sglang_enable_dp_attention", False):
+                legacy_width = out.pop("sglang_dp_size", None)
+                width = out.get("sglang_attn_dp_size")
+                if width and legacy_width and width != legacy_width:
+                    raise DojoConfigError("Conflicting SGLang attention DP sizes")
+                out["sglang_attn_dp_size"] = width or legacy_width or 1
         for src, dst in _HOOK_PATH_FLAGS.items():
             if src in _HOOK_WRAPPER_PATHS:
                 out[dst] = _HOOK_WRAPPER_PATHS[src]

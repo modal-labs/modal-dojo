@@ -1,10 +1,12 @@
 from dataclasses import field
+from pathlib import Path
 from typing import ClassVar
 
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
 
 from modal_dojo.common.models import ModelConfig, Moonlight_16B_A3B_Instruct
+from modal_dojo.common.patches import encode_patch
 from modal_dojo.train_recipes.base import MicroBatchSize
 from modal_dojo.train_recipes.miles_recipe.recipe import MilesRecipe
 
@@ -14,6 +16,18 @@ class Moonlight_16B_A3B_Recipe(MilesRecipe):
     """Moonlight-16B-A3B recipe."""
 
     model_config_class: ClassVar[type[ModelConfig]] = Moonlight_16B_A3B_Instruct
+
+    image_run_commands: list[str] = field(
+        default_factory=lambda: [
+            "echo "
+            + encode_patch(
+                "patch_moonlight_query_projection",
+                Path(__file__).resolve().parents[2]
+                / "frameworks/miles/modal_helpers/patches",
+            )
+            + " | base64 -d | python3"
+        ]
+    )
 
     environment: dict[str, str] = field(
         default_factory=lambda: {

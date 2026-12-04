@@ -27,8 +27,12 @@ NEW = (
 )
 OLD_SESSION = "wait_for_server_ready(ip, port, process, timeout=30)"
 NEW_SESSION = f"wait_for_server_ready(ip, port, process, timeout={TIMEOUT})  # {MARKER}"
-CONSTANT_RE = re.compile(r"^_SERVER_READY_TIMEOUT_SECS = \d+$", re.MULTILINE)
-NEW_CONSTANT = f"_SERVER_READY_TIMEOUT_SECS = {TIMEOUT}  # {MARKER}"
+CONSTANT_RE = re.compile(
+    r"^(_SERVER_READY_TIMEOUT_SECS|_ROUTER_READY_TIMEOUT_SECONDS|"
+    r"_SESSION_SERVER_READY_TIMEOUT_SECONDS) = \d+(?:\.0)?$",
+    re.MULTILINE,
+)
+NEW_CONSTANT = rf"\1 = {TIMEOUT}  # {MARKER}"
 
 if not TARGET.exists():
     print(f"{TARGET} not found; skipping router startup timeout patch")

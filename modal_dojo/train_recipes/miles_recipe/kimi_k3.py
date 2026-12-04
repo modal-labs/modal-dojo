@@ -10,7 +10,10 @@ from pydantic.dataclasses import dataclass
 from modal_dojo.common.models import Kimi_K3, ModelConfig
 from modal_dojo.common.patches import encode_patch
 from modal_dojo.train_recipes.base import MicroBatchSize
-from modal_dojo.train_recipes.miles_recipe.recipe import MilesRecipe
+from modal_dojo.train_recipes.miles_recipe.recipe import (
+    MilesRecipe,
+    _MILES_SGLANG_1_IMAGE,
+)
 
 _PATCH_DIR = (
     Path(__file__).resolve().parents[2]
@@ -28,16 +31,8 @@ _PATCHES = (
     "patch_lora_initial_offload",
 )
 
-# Includes K3 support in Miles, Megatron, and SGLang.
-_DOCKER_IMAGE = (
-    "modalresearch/miles:dojo-dev-202609251434-1@sha256:"
-    "57d24d92d66acbef489fed0a8c5199b9b35c767f39dd4407bf866e2cbfb7fb21"
-)
-
 # Reuse compiled kernels only within the same image version.
-_KERNEL_CACHE_ROOT = (
-    f"/checkpoints/.kernel-cache/{_DOCKER_IMAGE.partition('@')[0].split(':')[-1]}"
-)
+_KERNEL_CACHE_ROOT = f"/checkpoints/.kernel-cache/{_MILES_SGLANG_1_IMAGE.partition('@')[0].split(':')[-1]}"
 
 
 def _image_patches() -> list[str]:
@@ -57,7 +52,6 @@ class Kimi_K3_LoRA_Recipe(MilesRecipe):
 
     model_config_class: ClassVar[type[ModelConfig]] = Kimi_K3
 
-    docker_image: str = _DOCKER_IMAGE
     image_run_commands: list[str] = field(default_factory=_image_patches)
     gpu_type: str = "B300"
     # Host backups hold frozen weights for eight ranks per node.
