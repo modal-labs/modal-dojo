@@ -944,9 +944,8 @@ class MilesRecipe(BaseTrainRecipe):
             )
         if self.loss_type == "sft_loss" and not self.sft_supported:
             raise DojoConfigError(
-                f"{type(self).__name__} requires loss_mask_type='qwen3_5' for "
-                "SFT, but Miles only supports qwen/qwen3/distill_qwen. Use a "
-                "Slime recipe for SFT on this model."
+                f"{type(self).__name__} supports policy training only. "
+                "Choose an SFT-compatible recipe for loss_type='sft_loss'."
             )
         _apply_loss_type_fields(
             fields,
@@ -1005,6 +1004,9 @@ class MilesRecipe(BaseTrainRecipe):
         from modal_dojo.train_recipes.miles_recipe.qwen3_8_27b import (
             Qwen3_8_27B_Miles_LoRA_Recipe,
         )
+        from modal_dojo.train_recipes.miles_recipe.qwen4_35b import (
+            Qwen4_35B_Miles_Recipe,
+        )
 
         from modal_dojo.common.models.beam import Beam_1_0_501B_A23B_LoRA
         from modal_dojo.train_recipes.miles_recipe.beam_256k import (
@@ -1021,6 +1023,8 @@ class MilesRecipe(BaseTrainRecipe):
             return Qwen3_5_4B_Miles_Recipe()
         if model_config.model_name == "Qwen/Qwen3.8-27B":
             return Qwen3_8_27B_Miles_LoRA_Recipe()
+        if model_config.model_name == "Qwen/Qwen4-35B-A3B":
+            return Qwen4_35B_Miles_Recipe()
         if model_config.model_name == "moonshotai/Moonlight-16B-A3B-Instruct":
             return Moonlight_16B_A3B_Recipe()
         if model_config.model_name == "deepseek-ai/DeepSeek-V4.1-Flash-1017":

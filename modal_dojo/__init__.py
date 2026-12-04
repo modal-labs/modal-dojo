@@ -217,6 +217,11 @@ _EXPORTS = {
         "modal_dojo.train_recipes.slime_recipe",
         "Qwen3_VL_8B_Recipe",
     ),
+    "Qwen4_35B": ("modal_dojo.common.models", "Qwen4_35B"),
+    "Qwen4_35B_Miles_Recipe": (
+        "modal_dojo.train_recipes.miles_recipe",
+        "Qwen4_35B_Miles_Recipe",
+    ),
     "Qwen3_ASR_1_7B": ("modal_dojo.common.models", "Qwen3_ASR_1_7B"),
     "Qwen3_ASR_1_7B_Recipe": (
         "modal_dojo.train_recipes.slime_recipe",
@@ -333,6 +338,8 @@ __all__ = [
     "Qwen3_8_27B",
     "Qwen3_8_27B_Miles_LoRA_Recipe",
     "Qwen3_8_27B_Recipe",
+    "Qwen4_35B",
+    "Qwen4_35B_Miles_Recipe",
     "Qwen3_ASR_1_7B",
     "Qwen3_ASR_1_7B_Recipe",
     "Qwen3_VL_8B",
