@@ -1,0 +1,183 @@
+"""Install shared cooperative stopping in Slime/Miles training entrypoints.
+
+This build-time script uses the AST to identify the loop and native save block.
+It runs after source overlays and reporting patches. Unknown loop/save layouts
+fail the build instead of advertising a stop capability that does nothing.
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+import sys
+
+MARKER = "PATCHED_MODAL_DOJO_TRAINING_CONTROL_V1"
+
+
+def _statements(source: str) -> list[ast.stmt]:
+    # Wrapping permits await/break in snippets; the final module is compiled.
+    return (
+        ast.parse(
+            "async def _snippet():\n"
+            + "\n".join("    " + s for s in source.splitlines())
+        )
+        .body[0]
+        .body
+    )
+
+
+def _contains(node: ast.AST, expression: str) -> bool:
+    expected = ast.dump(ast.parse(expression, mode="eval").body)
+    return any(ast.dump(child) == expected for child in ast.walk(node))
+
+
+def _save_scopes(body: list[ast.stmt]):
+    """Find the save block through timing contexts, preserving their exits."""
+    for node in body:
+        if isinstance(node, ast.If) and _contains(node.test, "args.save_interval"):
+            yield body, node
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            yield from _save_scopes(node.body)
+
+
+def patch_source(source: str) -> str:
+    if MARKER in source:
+        return source
+    tree = ast.parse(source)
+    functions = [
+        n
+        for n in tree.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "train"
+    ]
+    if len(functions) != 1:
+        raise ValueError("Expected one train(args) entrypoint")
+    train = functions[0]
+    asynchronous = isinstance(train, ast.AsyncFunctionDef)
+    loops = [
+        n
+        for n in train.body
+        if isinstance(n, ast.For)
+        and ast.unparse(n.target) == "rollout_id"
+        and ast.unparse(n.iter) == "range(args.start_rollout_id, args.num_rollout)"
+    ]
+    if len(loops) != 1:
+        raise ValueError("Unsupported training loop: expected the bounded rollout loop")
+    loop = loops[0]
+    saves = list(_save_scopes(loop.body))
+    if len(saves) != 1:
+        raise ValueError("Expected one native checkpoint boundary")
+    save_body, save = saves[0]
+    # Only integrate entrypoints with the known coordinated cleanup path.
+    cleanup = train.body[train.body.index(loop) + 1 :]
+    cleanup_paths = (
+        ("rollout_manager.dispose.remote()",),
+        (
+            "rollout_executor.dispose.remote()",
+            "inference_controller.dispose()",
+            "actor_model.dispose()",
+        ),
+    )
+    if not any(
+        all(any(_contains(n, call) for n in cleanup) for call in path)
+        for path in cleanup_paths
+    ):
+        raise ValueError(
+            "Unsupported rollout cleanup; dynamic stopping cannot be installed safely"
+        )
+
+    def call(method: str, args: str = "") -> str:
+        return (
+            f"await _dojo_control.{method}_async({args})"
+            if asynchronous
+            else f"_dojo_control.{method}({args})"
+        )
+
+    init = (
+        "import sys as _dojo_sys\n"
+        "if '/root' not in _dojo_sys.path:\n    _dojo_sys.path.insert(0, '/root')\n"
+        "from modal_dojo.common.run_control import TrainingController as _DojoController\n"
+        + (
+            "_dojo_control = await _DojoController.create_async(args)"
+            if asynchronous
+            else "_dojo_control = _DojoController(args)"
+        )
+    )
+    loop_index = train.body.index(loop)
+    prefetch = train.body[loop_index - 1] if loop_index else None
+    has_prefetch = isinstance(prefetch, ast.Assign) and any(
+        isinstance(target, ast.Name) and target.id == "rollout_data_next_future"
+        for target in prefetch.targets
+    )
+    if has_prefetch:
+        # Do not start speculative work when resuming an already-reached target.
+        prefetch.value = ast.IfExp(
+            test=ast.parse("_dojo_control.stopping", mode="eval").body,
+            body=ast.Constant(None),
+            orelse=prefetch.value,
+        )
+    elif any(_contains(n, "rollout_data_next_future") for n in loop.body):
+        raise ValueError("Unsupported asynchronous prefetch layout")
+    insertion = loop_index - int(has_prefetch)
+    train.body[insertion:insertion] = _statements(init)
+    loop.iter = ast.parse(
+        "_dojo_control.iterations(args.start_rollout_id, args.num_rollout)", mode="eval"
+    ).body
+
+    # Force the existing save path, including critic/data state and volume commits.
+    save.test = ast.BoolOp(
+        op=ast.Or(),
+        values=[ast.parse("_dojo_control.stopping", mode="eval").body, save.test],
+    )
+    force_count = 0
+    for node in ast.walk(save):
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "force_sync" for t in node.targets
+        ):
+            node.value = ast.BoolOp(
+                op=ast.Or(),
+                values=[
+                    ast.parse("_dojo_control.stopping", mode="eval").body,
+                    node.value,
+                ],
+            )
+            force_count += 1
+        elif isinstance(node, ast.keyword) and node.arg == "force_sync":
+            node.value = ast.BoolOp(
+                op=ast.Or(),
+                values=[
+                    ast.parse("_dojo_control.stopping", mode="eval").body,
+                    node.value,
+                ],
+            )
+            force_count += 1
+    if force_count == 0:
+        raise ValueError("Native checkpoint path has no force_sync support")
+
+    boundary = call("check", "rollout_id + 1")
+    if has_prefetch:
+        # Drain speculative generation before saving rollout data state or disposal.
+        wait = (
+            "await rollout_data_next_future"
+            if asynchronous
+            else "ray.get(rollout_data_next_future)"
+        )
+        boundary += f"\nif _dojo_control.stopping and rollout_data_next_future is not None:\n    {wait}\n    rollout_data_next_future = None"
+    save_index = save_body.index(save)
+    save_body[save_index:save_index] = _statements(boundary)
+    save_index = save_body.index(save)
+    save_body[save_index + 1 : save_index + 1] = _statements(
+        "if _dojo_control.stopping:\n    " + call("checkpoint_saved") + "\n    break"
+    )
+    train.body.extend(_statements(call("finish")))
+    ast.fix_missing_locations(tree)
+    patched = f"# {MARKER}\n" + ast.unparse(tree) + "\n"
+    compile(patched, "<training-control>", "exec")
+    return patched
+
+
+def patch_file(path: Path) -> None:
+    path.write_text(patch_source(path.read_text()))
+
+
+if __name__ == "__main__":
+    patch_file(Path(sys.argv[1]))

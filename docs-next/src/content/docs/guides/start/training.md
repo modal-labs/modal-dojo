@@ -21,6 +21,52 @@ print(f"Modal App URL: {run.modal_app_url}")
 
 The training run will continue in the background entirely on Modal-managed infrastructure, so sit back and relax! At any time, you can easily observe its progress on the [Modal Dojo dashboard](https://dojo.modal.dev/guides/dashboard) or with the [CLI](https://dojo.modal.dev/reference/cli).
 
+## Changing a running job's stop step
+
+Slime and Miles runs launched with dynamic stopping support can checkpoint and
+exit after a different rollout step while training is running. For example, a
+run configured for 50 steps can be shortened to 30:
+
+```python
+from modal_dojo import TrainingRun
+
+run = TrainingRun.from_id("your-run-id")
+request = run.stop_at(30)
+status = run.control_status()
+print(status.request_status)  # pending, acknowledged, stopping, checkpointed, stopped
+```
+
+The CLI exposes the same operations using your Modal credentials:
+
+```bash
+modal-dojo run stop your-run-id --at-step 30
+modal-dojo run control your-run-id --json
+```
+
+Step numbers are absolute and one-based, matching the dashboard's rollout
+steps, not individual optimizer updates. The trainer finishes the current
+update before checking the target. If the requested step has already passed,
+the reported final step can be later than the target. Async training may drain
+one prefetched rollout without training on it.
+
+You can revise the target before stopping begins, up to the original horizon.
+The original recipe and learning-rate schedule stay unchanged. The last request
+the driver observes wins; a submission receipt does not mean the driver has
+accepted it. Compare request IDs in the control status when multiple callers
+are changing the target. A request racing shutdown can be reported as
+`not_applied`.
+
+Stopping forces the framework's synchronous checkpoint path, including when
+the normal save interval would skip that step. The run becomes `stopped` with
+`terminal_reason=requested_stop_step` only after checkpointing and framework
+cleanup succeed. Checkpoint or cleanup failures remain failures. Retries of
+the same run retain its acknowledged target; a new run ID starts fresh.
+
+The training driver must have started before it can accept a target. Older runs
+already in progress cannot gain this capability retroactively, and runs with
+checkpoint saving disabled reject graceful stop requests. Unsupported framework
+loop layouts fail image construction explicitly.
+
 ## Handling checkpoints
 
 After the run has completed, you'll likely want to get its saved checkpoints (which are stored on a [Modal Volume](https://modal.com/docs/guide/volumes)) to either deploy them as an [Endpoint](https://modal.com/docs/guide/endpoints) or continue training with a new configuration.

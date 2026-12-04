@@ -626,6 +626,23 @@ async def complete_training_run(
     group_id: str | None,
 ) -> dict[str, Any]:
     assert run_record.metadata is not None
+    control = None
+    control_attempt = run_record.metadata.get("run_control_attempt")
+    if control_attempt:
+        from modal_dojo.common.run_control import ControlStore
+
+        control = await asyncio.to_thread(
+            ControlStore(run_record.training_run_id).state
+        )
+        if (
+            control is None
+            or control.attempt_id != control_attempt
+            or control.phase not in {"completed", "stopped"}
+        ):
+            raise RuntimeError(
+                "Training exited without a matching run-control completion acknowledgment."
+            )
+        run_record.metadata["run_control"] = control.model_dump(mode="json")
     payload = train_result_payload(
         app_name=app_name,
         framework=run_record.framework,
@@ -639,11 +656,17 @@ async def complete_training_run(
     run_record.source_model = payload["model_config"]
     run_record.metrics = payload["metrics"]
     await save_train_result_blob(payload, is_async=True)
-    run_record.status = TrainingRunStatus.COMPLETED
-    mark_training_attempt_finished(
-        run_record, status="completed", ended_at=int(time.time())
-    )
     await checkpoints_volume.commit.aio()
+    run_record.status = (
+        TrainingRunStatus.STOPPED
+        if control and control.phase == "stopped"
+        else TrainingRunStatus.COMPLETED
+    )
+    if run_record.status is TrainingRunStatus.STOPPED:
+        run_record.metadata["terminal_reason"] = "requested_stop_step"
+    mark_training_attempt_finished(
+        run_record, status=run_record.status.value, ended_at=int(time.time())
+    )
     print(f"TrainingRun saved: {run_record.training_run_id}")
     return payload
 
@@ -689,7 +712,12 @@ async def build_terminal_run_record(run_record: Any, training_run_id: str) -> An
         latest_run_record.error_message = run_record.error_message
     source_metadata = run_record.metadata or {}
     latest_metadata = dict(latest_run_record.metadata or {})
-    for key in ("last_attempt_status", "last_attempt_ended_at", "terminal_reason"):
+    for key in (
+        "last_attempt_status",
+        "last_attempt_ended_at",
+        "terminal_reason",
+        "run_control",
+    ):
         if key in source_metadata:
             latest_metadata[key] = source_metadata[key]
     if latest_metadata:
@@ -899,6 +927,26 @@ async def training_run_lifecycle(run_record: TrainingRun, status_token: str = ""
         raise
     finally:
         if run_record.status is not TrainingRunStatus.RUNNING:
+            if run_record.status is TrainingRunStatus.FAILED and (
+                run_record.metadata or {}
+            ).get("run_control_attempt"):
+                from modal_dojo.common.run_control import ControlStore
+
+                store = ControlStore(run_record.training_run_id)
+                try:
+                    control = await asyncio.to_thread(store.state)
+                    if (
+                        control
+                        and control.attempt_id
+                        == run_record.metadata["run_control_attempt"]
+                    ):
+                        control.phase = "failed"
+                        await asyncio.to_thread(store.publish, control, durable=True)
+                        run_record.metadata["run_control"] = control.model_dump(
+                            mode="json"
+                        )
+                except Exception as exc:
+                    print(f"Failed to record run-control failure: {exc}")
             latest = await build_terminal_run_record(
                 run_record, run_record.training_run_id
             )
@@ -962,6 +1010,12 @@ async def run_training_attempts(
                 flush=True,
             )
         cmd = build_cmd()
+        control_attempt = _secrets.token_hex(16)
+        run_record.metadata = {
+            **(run_record.metadata or {}),
+            "run_control_attempt": control_attempt,
+        }
+        runtime_env["env_vars"]["MODAL_DOJO_CONTROL_ATTEMPT"] = control_attempt
         await run_record.save(is_async=True)
         print(f"Command: {cmd}")
         print(f"Runtime environment variables: {sorted(runtime_env['env_vars'])}")
