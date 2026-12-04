@@ -902,6 +902,90 @@ def run_group() -> None:
     """Inspect and manage runs."""
 
 
+def _control_run(run_id: str):
+    from modal_dojo.common.run import TrainingRun
+
+    try:
+        return TrainingRun.from_id(run_id)
+    except KeyError as exc:
+        raise CLIError(
+            f"Training run {run_id!r} was not found.",
+            error="run_not_found",
+            exit_code=ExitCode.NOT_FOUND,
+        ) from exc
+
+
+@run_group.command(
+    "stop",
+    help="Request a checkpoint and graceful stop after a rollout step. Uses Modal credentials.",
+)
+@click.argument("run_id")
+@click.option(
+    "--at-step",
+    type=click.IntRange(min=1),
+    required=True,
+    help="Absolute one-based rollout step; cannot exceed the original horizon.",
+)
+@json_option
+def stop_command(*, run_id: str, at_step: int, json_output: bool) -> None:
+    try:
+        request = _control_run(run_id).stop_at(at_step)
+    except ValueError as exc:
+        raise CLIError(
+            str(exc), error="stop_request_rejected", exit_code=ExitCode.USAGE
+        ) from exc
+    if json_output:
+        print_json(
+            {"run_id": run_id, "status": "submitted", **request.model_dump(mode="json")}
+        )
+    else:
+        print_renderable(
+            Text(
+                f"Requested stop after step {at_step}. Awaiting trainer acknowledgment.\nCheck: modal-dojo run control {run_id}"
+            )
+        )
+
+
+@run_group.command(
+    "control",
+    help="Show a run's requested stop target and trainer acknowledgment. Uses Modal credentials.",
+)
+@click.argument("run_id")
+@json_option
+def control_command(*, run_id: str, json_output: bool) -> None:
+    status = _control_run(run_id).control_status()
+    if json_output:
+        print_json(
+            {
+                "run_id": run_id,
+                **status.model_dump(mode="json"),
+            }
+        )
+    elif status.observed is None:
+        print_renderable(Text("Dynamic stopping is not registered for this run."))
+    else:
+        target = status.requested.stop_step if status.requested else "—"
+        observed = status.observed
+        print_table(
+            [
+                "Requested stop step",
+                "Request status",
+                "Trainer",
+                "Original steps",
+                "Last reported completed step",
+            ],
+            [
+                [
+                    target,
+                    status.request_status,
+                    observed.phase,
+                    observed.original_steps,
+                    observed.completed_steps,
+                ]
+            ],
+        )
+
+
 @run_group.command(
     "get",
     help="Show a run's status and top-level metadata.",

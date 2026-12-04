@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 from pathlib import Path
+import shlex
 
 # Every patch whose target is Megatron itself, whichever framework applies it. Slime
 # applies all of them and miles applies the two torch_dist save fixes, so keeping them
@@ -23,3 +24,10 @@ _MEGATRON_PATCHES = Path(__file__).parent / "megatron_patches"
 def encode_patch(name: str, patches_dir: Path) -> str:
     """Return base64-encoded contents of ``<patches_dir>/<name>.py``."""
     return base64.b64encode((patches_dir / f"{name}.py").read_bytes()).decode()
+
+
+def training_control_patch_command(root: str, *, train_async: bool) -> str:
+    """Patch the selected entrypoint after all framework source overlays."""
+    script = "train_async.py" if train_async else "train.py"
+    encoded = encode_patch("patch_training_control", Path(__file__).parent)
+    return f"echo {encoded} | base64 -d | python3 - {shlex.quote(f'{root}/{script}')}"
