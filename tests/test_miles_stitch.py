@@ -215,3 +215,128 @@ def test_miles_recipe_stitch_validation_and_qwen3_8_27b_migration():
             rollout_num_gpus=8,
             rollout_num_gpus_per_engine=4,
         )
+
+
+def test_stitch_v100_flag_and_env_adaptations():
+    # Non-Stitch recipes remain untouched for pre-1.0 pinned images.
+    legacy = MilesRecipe(
+        sglang_disable_cuda_graph=True,
+        sglang_enable_dp_attention=True,
+        sglang_dp_size=4,
+        sglang_cuda_graph_bs=[1, 2],
+        sglang_tool_call_parser="qwen25",
+    )
+    legacy_cli = legacy.cli_args()
+    assert "--sglang-disable-cuda-graph" in legacy_cli
+    assert "--sglang-disable-decode-cuda-graph" not in legacy_cli
+    assert "--sglang-enable-dp-attention" in legacy_cli
+    assert "--sglang-dp-size" in legacy_cli
+    assert "--sglang-cuda-graph-bs" in legacy_cli
+
+    # Stitch recipes run SGLang v1.0.0 + Miles #5130 and translate removed flags/envs.
+    v100 = MilesRecipe(
+        colocate=False,
+        stitch=True,
+        actor_num_gpus_per_node=4,
+        rollout_num_gpus=4,
+        rollout_num_gpus_per_engine=4,
+        sglang_disable_cuda_graph=True,
+        sglang_enable_dp_attention=True,
+        sglang_dp_size=4,
+        sglang_cuda_graph_bs=[1, 2, 4],
+        sglang_tool_call_parser="qwen25",
+        sglang_attention_backend="nsa",
+        environment={
+            **MilesRecipe().environment,
+            "SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE": "1",
+            "SGLANG_DSV41_ENGRAM_HOST_TABLE_LAYOUT": "shared",
+        },
+    )
+    cli = v100.cli_args()
+    assert "--sglang-disable-cuda-graph" not in cli
+    assert "--sglang-disable-decode-cuda-graph" in cli
+    assert "--sglang-disable-prefill-cuda-graph" in cli
+    assert "--sglang-enable-dp-attention" not in cli
+    assert "--sglang-dp-size" not in cli
+    assert cli[cli.index("--sglang-attn-dp-size") + 1] == "4"
+    assert "--sglang-cuda-graph-bs" not in cli
+    cg_idx = cli.index("--sglang-cuda-graph-bs-decode")
+    assert cli[cg_idx + 1 : cg_idx + 4] == ["1", "2", "4"]
+    assert cli[cli.index("--sglang-tool-call-parser") + 1] == "qwen"
+    assert cli[cli.index("--sglang-attention-backend") + 1] == "dsa"
+    assert (
+        cli[cli.index("--sglang-engram-config") + 1]
+        == '{"placement": "cpu", "replication": "per_node"}'
+    )
+
+    sanitized = stitch.sanitize_v100_env(v100.environment)
+    assert "SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE" not in sanitized
+    assert "SGLANG_DSV41_ENGRAM_HOST_TABLE_LAYOUT" not in sanitized
+    assert sanitized["PYTHONPATH"] == "/root/Megatron-LM/"
+
+    # Multi-node engine (>8 GPUs) cannot share a per-node memfd for Engram CPU tables.
+    wide = MilesRecipe(
+        colocate=False,
+        stitch=True,
+        actor_num_gpus_per_node=8,
+        rollout_num_gpus=16,
+        rollout_num_gpus_per_engine=16,
+        environment={
+            **MilesRecipe().environment,
+            "SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE": "1",
+            "SGLANG_DSV41_ENGRAM_HOST_TABLE_LAYOUT": "shared",
+        },
+    )
+    wide_cli = wide.cli_args()
+    assert (
+        wide_cli[wide_cli.index("--sglang-engram-config") + 1]
+        == '{"placement": "cpu", "replication": "none"}'
+    )
+
+    # Disabled host table env var is stripped and emits no --sglang-engram-config.
+    gpu_engram = MilesRecipe(
+        colocate=False,
+        stitch=True,
+        actor_num_gpus_per_node=4,
+        rollout_num_gpus=4,
+        rollout_num_gpus_per_engine=4,
+        environment={
+            **MilesRecipe().environment,
+            "SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE": "0",
+        },
+    )
+    assert "--sglang-engram-config" not in gpu_engram.cli_args()
+    assert "SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE" not in stitch.sanitize_v100_env(
+        gpu_engram.environment
+    )
+
+    # sglang_dp_size > 1 without sglang_enable_dp_attention fails fast on Stitch.
+    with pytest.raises(DojoConfigError, match="sglang_attn_dp_size"):
+        MilesRecipe(
+            colocate=False,
+            stitch=True,
+            actor_num_gpus_per_node=4,
+            rollout_num_gpus=4,
+            rollout_num_gpus_per_engine=4,
+            sglang_dp_size=4,
+        )
+
+    # extra_config adaptation translates deprecated keys before YAML serialization.
+    adapted = stitch.adapt_v100_extra_config(
+        {
+            "sglang_disable_cuda_graph": True,
+            "sglang_enable_dp_attention": True,
+            "sglang_dp_size": 4,
+            "sglang_tool_call_parser": "glm45",
+            "sglang_attention_backend": "compressed",
+            "sglang_moe_a2a_backend": "flashinfer",
+        }
+    )
+    assert adapted == {
+        "sglang_disable_decode_cuda_graph": True,
+        "sglang_disable_prefill_cuda_graph": True,
+        "sglang_attn_dp_size": 4,
+        "sglang_tool_call_parser": "glm",
+        "sglang_attention_backend": "dsv4",
+        "sglang_moe_a2a_backend": "flashinfer_nvlink_one_sided",
+    }

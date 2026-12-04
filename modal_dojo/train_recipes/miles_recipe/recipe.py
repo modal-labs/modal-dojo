@@ -824,6 +824,21 @@ class MilesRecipe(BaseTrainRecipe):
                     "(or local_miles), or omit docker_image to use Stitch's default "
                     f"({miles_stitch.DEFAULT_DOCKER_IMAGE})."
                 )
+            hatch = self._escape_hatch_values()
+            eff_dp_attn = hatch.get(
+                "sglang_enable_dp_attention", self.sglang_enable_dp_attention
+            )
+            eff_dp_size = hatch.get("sglang_dp_size", self.sglang_dp_size)
+            if (
+                not eff_dp_attn
+                and isinstance(eff_dp_size, int)
+                and not isinstance(eff_dp_size, bool)
+                and eff_dp_size > 1
+            ):
+                raise DojoConfigError(
+                    f"sglang_dp_size={eff_dp_size} is unsupported on Miles + SGLang v1.0.0; "
+                    "set sglang_attn_dp_size instead."
+                )
         return self
 
     @model_validator(mode="after")
@@ -1024,6 +1039,15 @@ class MilesRecipe(BaseTrainRecipe):
         if self.metrics is not None:
             fields.update(self._metrics_to_fields(self.metrics))
         out = self._emit_fields(fields)
+        if self.stitch:
+            from modal_dojo.frameworks.miles import stitch as miles_stitch
+
+            out = miles_stitch.adapt_v100_cli_fields(
+                out,
+                rollout_num_gpus_per_engine=self.rollout_num_gpus_per_engine,
+                environment=self.environment,
+                escape_hatch=self._escape_hatch_values(),
+            )
         for src, dst in _HOOK_PATH_FLAGS.items():
             if src in _HOOK_WRAPPER_PATHS:
                 out[dst] = _HOOK_WRAPPER_PATHS[src]

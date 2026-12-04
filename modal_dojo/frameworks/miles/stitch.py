@@ -17,16 +17,31 @@ PACKAGE_SPEC = (
     "stitch @ git+https://github.com/modal-projects/stitch"
     "@68276276d9be8198afa625cd5c3e95d092f73f3f"
 )
-DEFAULT_DOCKER_IMAGE = "radixark/miles:dev-202612031157"
-DEFAULT_MILES_GIT_REF = "modal-projects/miles@50851fd4547a681604d2ec514b5e71e15f2055cf"
+DEFAULT_DOCKER_IMAGE = "radixark/miles:dev-202612040546"
+DEFAULT_MILES_GIT_REF = "modal-projects/miles@5047f109fac9bbf671b3afc429119c28716f38d8"
 DEFAULT_SGLANG_GIT_REF = (
-    "modal-projects/sglang@139660d49a66f1d34f017b69f64b7eebcaa01e97"
+    "modal-projects/sglang@7290f5d7a6298f9cabc4e51c231e9ae6d9d789ae"
 )
 # Weight deltas are compressed and decompressed on the GPUs with nvCOMP.
 NVCOMP_INSTALL = "python3 -m pip install --no-deps nvidia-libnvcomp-cu13==6.0.0.12"
 DISK_LORA_STAGING_DIR = "/tmp/stitch-versions"
 DEFAULT_PRIORITY_VALUE = "-1000000"
 _PRIORITY_COMPATIBLE_POLICIES = frozenset({"fcfs", "lof"})
+_V100_REMOVED_ENGRAM_ENVS = (
+    "SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE",
+    "SGLANG_DSV41_ENGRAM_HOST_TABLE_LAYOUT",
+)
+_V100_TOOL_CALL_PARSER_RENAMES = {
+    "qwen25": "qwen",
+    "glm45": "glm",
+}
+_V100_ATTENTION_BACKEND_RENAMES = {
+    "nsa": "dsa",
+    "compressed": "dsv4",
+}
+_V100_MOE_A2A_BACKEND_RENAMES = {
+    "flashinfer": "flashinfer_nvlink_one_sided",
+}
 _PER_ENGINE_FLAGS = (
     "--model-path",
     "--host",
@@ -225,6 +240,116 @@ def model_args_argv(miles: Any, miles_root: str, model_args_cmd: str) -> list[st
             check=True,
         ).stdout.split()
     return []
+
+
+def _env_truthy(value: str | None) -> bool:
+    return value is not None and value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def sanitize_v100_env(environment: Mapping[str, str]) -> dict[str, str]:
+    """Strip env vars removed in SGLang v1.0.0 that abort server startup."""
+    return {k: v for k, v in environment.items() if k not in _V100_REMOVED_ENGRAM_ENVS}
+
+
+def _engram_config_from_env(
+    environment: Mapping[str, str] | None, *, rollout_num_gpus_per_engine: int
+) -> str | None:
+    if not environment or not _env_truthy(
+        environment.get("SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE")
+    ):
+        return None
+    layout = (
+        environment.get("SGLANG_DSV41_ENGRAM_HOST_TABLE_LAYOUT", "shared")
+        .strip()
+        .lower()
+    )
+    # Per-node host tables share a memfd through /proc, which cannot cross a node.
+    replication = (
+        "per_node"
+        if layout == "shared" and rollout_num_gpus_per_engine <= 8
+        else "none"
+    )
+    return json.dumps({"placement": "cpu", "replication": replication})
+
+
+def _rename_v100_choices(mapping: dict[str, Any]) -> None:
+    for key, renames in (
+        ("sglang_tool_call_parser", _V100_TOOL_CALL_PARSER_RENAMES),
+        ("sglang_attention_backend", _V100_ATTENTION_BACKEND_RENAMES),
+        ("sglang_moe_a2a_backend", _V100_MOE_A2A_BACKEND_RENAMES),
+    ):
+        if mapping.get(key) in renames:
+            mapping[key] = renames[mapping[key]]
+
+
+def adapt_v100_extra_config(extra: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Translate removed SGLang pre-1.0 keys in ``extra_config`` before YAML write."""
+    cfg = dict(extra or {})
+    if "sglang_disable_cuda_graph" in cfg:
+        disable_cg = bool(cfg.pop("sglang_disable_cuda_graph"))
+        cfg.setdefault("sglang_disable_decode_cuda_graph", disable_cg)
+        cfg.setdefault("sglang_disable_prefill_cuda_graph", disable_cg)
+    if "sglang_cuda_graph_bs" in cfg:
+        cg_bs = cfg.pop("sglang_cuda_graph_bs")
+        if cg_bs is not None:
+            cfg.setdefault("sglang_cuda_graph_bs_decode", cg_bs)
+    if "sglang_enable_dp_attention" in cfg:
+        dp_attn = bool(cfg.pop("sglang_enable_dp_attention"))
+        if dp_attn:
+            dp_size = cfg.pop("sglang_dp_size", None)
+            if isinstance(dp_size, int) and dp_size > 1:
+                cfg.setdefault("sglang_attn_dp_size", dp_size)
+    dp_size = cfg.get("sglang_dp_size")
+    if isinstance(dp_size, int) and not isinstance(dp_size, bool) and dp_size > 1:
+        raise DojoConfigError(
+            f"sglang_dp_size={dp_size} is unsupported on Miles + SGLang v1.0.0; "
+            "set sglang_attn_dp_size instead."
+        )
+    _rename_v100_choices(cfg)
+    return cfg
+
+
+def adapt_v100_cli_fields(
+    out: dict[str, Any],
+    *,
+    rollout_num_gpus_per_engine: int = 1,
+    environment: Mapping[str, str] | None = None,
+    escape_hatch: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Translate removed pre-1.0 SGLang CLI flags and Engram env vars for Stitch."""
+    hatch = escape_hatch or {}
+    adapted = dict(out)
+    if adapted.pop("sglang_disable_cuda_graph", False):
+        if "sglang_disable_decode_cuda_graph" not in hatch:
+            adapted.setdefault("sglang_disable_decode_cuda_graph", True)
+        if "sglang_disable_prefill_cuda_graph" not in hatch:
+            adapted.setdefault("sglang_disable_prefill_cuda_graph", True)
+    cg_bs = adapted.pop("sglang_cuda_graph_bs", None)
+    if cg_bs is not None and "sglang_cuda_graph_bs_decode" not in hatch:
+        adapted.setdefault("sglang_cuda_graph_bs_decode", cg_bs)
+    dp_attn = adapted.pop("sglang_enable_dp_attention", False)
+    dp_size = adapted.get("sglang_dp_size")
+    if dp_attn:
+        adapted.pop("sglang_dp_size", None)
+        if (
+            isinstance(dp_size, int)
+            and not isinstance(dp_size, bool)
+            and dp_size > 1
+            and "sglang_attn_dp_size" not in hatch
+        ):
+            adapted.setdefault("sglang_attn_dp_size", dp_size)
+    elif isinstance(dp_size, int) and not isinstance(dp_size, bool) and dp_size > 1:
+        raise DojoConfigError(
+            f"sglang_dp_size={dp_size} is unsupported on Miles + SGLang v1.0.0; "
+            "set sglang_attn_dp_size instead."
+        )
+    _rename_v100_choices(adapted)
+    if "sglang_engram_config" not in adapted and "sglang_engram_config" not in hatch:
+        if engram_cfg := _engram_config_from_env(
+            environment, rollout_num_gpus_per_engine=rollout_num_gpus_per_engine
+        ):
+            adapted["sglang_engram_config"] = engram_cfg
+    return adapted
 
 
 def _apply_priority_flags(

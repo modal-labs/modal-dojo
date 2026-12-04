@@ -404,6 +404,8 @@ def build_miles_app(
     data_volume = all_volumes[str(DATA_PATH)]
     checkpoints_volume = all_volumes[checkpoints_mount_path]
     environment = _remap_kernel_cache_dirs(miles.environment, checkpoints_mount_path)
+    if miles.stitch:
+        environment = stitch.sanitize_v100_env(environment)
     checkpoint_dir = compute_recipe_save_root(
         miles,
         recipe_default_save_root=str(CHECKPOINTS_PATH),
@@ -734,7 +736,9 @@ def build_miles_app(
             transfer_mode=stitch_transfer_mode,
             existing=recipe.extra_config,
         )
-        recipe.extra_config = {**(recipe.extra_config or {}), **unset}
+        recipe.extra_config = stitch.adapt_v100_extra_config(
+            {**(recipe.extra_config or {}), **unset}
+        )
         prepare_miles_config(recipe, model, tempfile.mkdtemp())
         argv = await asyncio.to_thread(
             stitch.model_args_argv,
@@ -977,15 +981,17 @@ def build_miles_app(
             save_root = checkpoint_dir
             apply_scoped_save(miles, save_root)
             if rollout is not None:
-                miles.extra_config = {
-                    **(miles.extra_config or {}),
-                    **stitch.extra_config(
-                        rollout.url,
-                        versions,
-                        transfer_mode=stitch_transfer_mode,
-                        existing=miles.extra_config,
-                    ),
-                }
+                miles.extra_config = stitch.adapt_v100_extra_config(
+                    {
+                        **(miles.extra_config or {}),
+                        **stitch.extra_config(
+                            rollout.url,
+                            versions,
+                            transfer_mode=stitch_transfer_mode,
+                            existing=miles.extra_config,
+                        ),
+                    }
+                )
             prepare_miles_config(miles, model, tempfile.mkdtemp())
 
             os.makedirs(save_root, exist_ok=True)
