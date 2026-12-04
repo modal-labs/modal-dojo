@@ -995,6 +995,10 @@ class MilesRecipe(BaseTrainRecipe):
             if src in _HOOK_WRAPPER_PATHS:
                 out[dst] = _HOOK_WRAPPER_PATHS[src]
                 continue
+            if src == "rollout_function" and dst in self._escape_hatch_values():
+                # Keep a harness's native rollout override in YAML, without
+                # reintroducing the default SFT path as a competing CLI flag.
+                continue
             if path := self._path_or_callable_path(fields.get(src)):
                 out[dst] = path
         return out

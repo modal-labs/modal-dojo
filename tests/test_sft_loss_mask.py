@@ -242,6 +242,37 @@ def test_lora_sft_is_train_only(tmp_path) -> None:
     assert "--lora-train-only" not in rl
 
 
+def test_sft_preserves_custom_replay_and_trainer_hooks(tmp_path):
+    import yaml
+    from modal_dojo.frameworks.miles.modal_helpers.utils import prepare_miles_config
+
+    rollout = "harness.sft.generate_rollout"
+    init = "harness.sft.init_trainer"
+    before_step = "harness.sft.before_train_step"
+    recipe = MilesRecipe(
+        loss_type="sft_loss",
+        extra_config={
+            "rollout_function_path": rollout,
+            "custom_megatron_init_path": init,
+            "custom_megatron_before_train_step_hook_path": before_step,
+        },
+    )
+    for materialize in (False, True):
+        if materialize:
+            prepare_miles_config(recipe, None, str(tmp_path))
+            with open(recipe.extra_config) as f:
+                runtime = yaml.safe_load(f)
+        else:
+            runtime = recipe._escape_hatch_values()
+        assert runtime["rollout_function_path"] == rollout
+        assert runtime["custom_megatron_init_path"] == init
+        assert (
+            runtime["modal_dojo_custom_megatron_before_train_step_hook_path"]
+            == before_step
+        )
+        assert "--rollout-function-path" not in recipe.cli_args()
+
+
 def test_recipe_keeps_native_mask_types_on_the_flag() -> None:
     recipe = MilesRecipe(loss_type="sft_loss", loss_mask_type="qwen3")
     assert "modal_dojo_sft_loss_mask" not in (recipe.extra_config or {})
