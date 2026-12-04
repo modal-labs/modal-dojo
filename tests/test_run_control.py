@@ -537,6 +537,11 @@ def test_launcher_persists_stop_reason_and_never_hides_commit_failure(
     commit = AsyncMock(
         side_effect=RuntimeError("commit failed") if commit_fails else None
     )
+    # A stale progress writer can replace metadata while the trainer saves.
+    # Finalization must retain the trainer's authoritative checkpoint location.
+    stale = TrainingRun.from_id("run-1")
+    stale.metadata = {"framework_progress": {"current": 30}}
+    stale.save()
 
     async def exercise():
         async with training_run_lifecycle(run):
@@ -558,6 +563,9 @@ def test_launcher_persists_stop_reason_and_never_hides_commit_failure(
     assert saved.status.value == expected
     assert saved.metadata["run_control"]["phase"] == expected
     assert saved.metadata["run_control"]["completed_steps"] == 30
+    assert saved.checkpoint_dir == "/checkpoints/run-1"
+    assert saved.metadata["run_control_attempt"] == "attempt-1"
+    assert saved.metadata["framework_progress"]["current"] == 30
     if not commit_fails:
         assert saved.metadata["terminal_reason"] == "requested_stop_step"
 

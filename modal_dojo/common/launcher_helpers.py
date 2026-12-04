@@ -713,10 +713,12 @@ async def build_terminal_run_record(run_record: Any, training_run_id: str) -> An
     source_metadata = run_record.metadata or {}
     latest_metadata = dict(latest_run_record.metadata or {})
     for key in (
+        CHECKPOINT_LOCATION_METADATA_KEY,
         "last_attempt_status",
         "last_attempt_ended_at",
         "terminal_reason",
         "run_control",
+        "run_control_attempt",
     ):
         if key in source_metadata:
             latest_metadata[key] = source_metadata[key]
