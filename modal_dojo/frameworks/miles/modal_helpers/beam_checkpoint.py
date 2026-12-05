@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path
 from threading import Lock
@@ -65,10 +66,14 @@ def save_rollout_cursor(executor, rollout_id: int) -> None:
     torch.save(state, path)
 
 
-def complete_checkpoint(path: str) -> bool:
-    root = Path(path)
+def adapter_files_complete(manifest: dict, sizes_on_disk: Mapping[str, int]) -> bool:
+    """Whether every adapter file a completion marker lists exists at its recorded size.
+
+    ``sizes_on_disk`` maps paths relative to the ``iter_*`` directory, such as
+    ``adapter/adapter_megatron_rank0.pt``, to their current sizes. Training
+    resume also needs the rollout state, which ``complete_checkpoint`` checks.
+    """
     try:
-        manifest = json.loads((root / MARKER).read_text())
         sizes = manifest["files"]
         world_size = manifest["world_size"]
         if not isinstance(world_size, int) or world_size < 1:
@@ -78,6 +83,21 @@ def complete_checkpoint(path: str) -> bool:
             for rank in range(world_size)
             for prefix in ("adapter_megatron_rank", "training_state_rank")
         }
+        return required <= sizes.keys() and all(
+            Path(name).parts[0] == "adapter"
+            and ".." not in Path(name).parts
+            and size > 0
+            and sizes_on_disk.get(name) == size
+            for name, size in sizes.items()
+        )
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def complete_checkpoint(path: str) -> bool:
+    root = Path(path)
+    try:
+        manifest = json.loads((root / MARKER).read_text())
         rollout_state = manifest.get("rollout_state")
         if rollout_state is not None:
             state_path = (
@@ -87,13 +107,12 @@ def complete_checkpoint(path: str) -> bool:
             )
             if state_path.stat().st_size != rollout_state:
                 return False
-        return required <= sizes.keys() and all(
-            Path(name).parts[0] == "adapter"
-            and ".." not in Path(name).parts
-            and size > 0
-            and (root / name).stat().st_size == size
-            for name, size in sizes.items()
-        )
+        sizes_on_disk = {
+            name: (root / name).stat().st_size
+            for name in manifest["files"]
+            if (root / name).is_file()
+        }
+        return adapter_files_complete(manifest, sizes_on_disk)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 

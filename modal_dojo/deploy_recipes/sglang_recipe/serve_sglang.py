@@ -35,7 +35,14 @@ def build_sglang_serve_app(
     checkpoints_volume: "Volume | str | None" = None,
     checkpoints_mount_path: str | None = None,
     unauthenticated: bool = False,
+    lora_adapter: tuple[str, str] | None = None,
 ) -> "App":
+    """Build the serving app.
+
+    ``lora_adapter`` is ``(name, path)`` for a PEFT adapter on the checkpoints
+    volume. SGLang loads it beside ``model_path``, the base model, and applies
+    it to requests whose ``model`` is ``<served_model_name>:<name>``.
+    """
     from modal import App, Image, Volume
 
     from modal_dojo.common import hf_secrets
@@ -99,11 +106,18 @@ def build_sglang_serve_app(
     server_args = recipe.server_args(served_model_name=served_model_name)
     if revision:
         server_args["--revision"] = revision
+    request_model = served_model_name
+    if lora_adapter is not None:
+        adapter_name, adapter_path = lora_adapter
+        server_args["--enable-lora"] = ""
+        server_args["--lora-paths"] = f"{adapter_name}={adapter_path}"
+        request_model = f"{served_model_name}:{adapter_name}"
 
     app.SGLangEndpoint = app.server(
         image=image,
         gpu=gpu_spec,
-        scaledown_window=10 * 60,
+        min_containers=recipe.min_containers,
+        scaledown_window=recipe.scaledown_window,
         startup_timeout=startup_timeout,
         volumes=volumes,
         secrets=hf_secrets(),
@@ -112,6 +126,7 @@ def build_sglang_serve_app(
                 {
                     "model_path": model_path,
                     "served_model_name": served_model_name,
+                    "request_model": request_model,
                     "port": sglang_port,
                     "tp": recipe.tp,
                     "dp": recipe.dp,

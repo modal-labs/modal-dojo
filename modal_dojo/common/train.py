@@ -43,6 +43,11 @@ from modal_dojo.utils.metadata import MetadataStore, vol_put
 
 
 def _megatron_load_dir(checkpoint: Checkpoint) -> str:
+    if checkpoint.checkpoint_type == CheckpointType.lora:
+        raise DojoConfigError(
+            "resume_from_checkpoint takes a Megatron checkpoint. To continue a "
+            "LoRA run, set the recipe's lora_adapter_path to the checkpoint's path."
+        )
     if checkpoint.checkpoint_type != CheckpointType.megatron:
         raise DojoConfigError(
             "Training can only resume from a Megatron checkpoint; "

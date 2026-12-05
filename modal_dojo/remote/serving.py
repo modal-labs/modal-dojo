@@ -58,7 +58,10 @@ class Server:
 
 class SGLangEndpoint:
     """SGLang server. Spec keys: ``model_path``, ``served_model_name``,
-    ``port``, ``tp``, ``dp``, ``server_args``, ``startup_timeout``."""
+    ``port``, ``tp``, ``dp``, ``server_args``, ``startup_timeout``, and
+    optionally ``request_model``, the ``model`` warmup requests send (a LoRA
+    deployment's ``<served_model_name>:<adapter>``, so a bad adapter fails
+    startup instead of the first real request)."""
 
     @modal.enter()
     def start(self):
@@ -73,7 +76,7 @@ class SGLangEndpoint:
         spec = _serve_spec()
         model_path = spec["model_path"]
         port = spec["port"]
-        served_model_name = spec["served_model_name"]
+        served_model_name = spec.get("request_model") or spec["served_model_name"]
 
         args = rewrite_chat_template_kwargs(spec["server_args"], model_path=model_path)
         cmd = build_server_cmd(

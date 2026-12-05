@@ -1,0 +1,324 @@
+"""LoRA checkpoints: listing, PEFT conversion reuse, and serving on the base model."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from unittest.mock import MagicMock, patch
+
+import modal
+import pytest
+
+from modal_dojo import CustomDeployment
+from modal_dojo.common import checkpoint as checkpoint_mod
+from modal_dojo.common.checkpoint import (
+    Checkpoint,
+    CheckpointType,
+    convert_megatron_checkpoint_to_hf,
+    convert_native_lora_checkpoint_to_peft,
+)
+from modal_dojo.common.errors import DojoConfigError
+from modal_dojo.common.framework import Framework
+from modal_dojo.common.models import ModelConfig
+from modal_dojo.common.run import TrainingRun, set_checkpoint_location
+from modal_dojo.common.train import _megatron_load_dir
+from modal_dojo.deploy_recipes.sglang_recipe import SglangRecipe
+from modal_dojo.deploy_recipes.sglang_recipe.serve_sglang import (
+    build_sglang_serve_app,
+)
+from modal_dojo.deploy_recipes.vllm_recipe import VllmRecipe
+from modal_dojo.frameworks.miles.modal_helpers import beam_checkpoint
+from modal_dojo.remote import serving
+
+_SHARD_SIZE = 100
+
+
+@dataclass
+class _Entry:
+    path: str
+    size: int = 0
+    mtime: float = 1.0
+    is_directory: bool = False
+
+    def is_dir(self) -> bool:
+        return self.is_directory
+
+
+class FakeCheckpointVolume:
+    """A recursive listing plus readable files, like ``modal.Volume``."""
+
+    def __init__(self, entries: list[_Entry], files: dict[str, bytes]) -> None:
+        self.entries = entries
+        self.files = files
+
+    def iterdir(self, path: str, *, recursive: bool = False):
+        assert recursive
+        prefix = f"{path.rstrip('/')}/"
+        return [entry for entry in self.entries if entry.path.startswith(prefix)]
+
+    def read_file(self, path: str):
+        if path not in self.files:
+            raise FileNotFoundError(path)
+        return [self.files[path]]
+
+
+def _manifest(world_size: int = 2) -> dict:
+    return {
+        "world_size": world_size,
+        "iteration": 2,
+        "files": {
+            f"adapter/{prefix}{rank}.pt": _SHARD_SIZE
+            for rank in range(world_size)
+            for prefix in ("adapter_megatron_rank", "training_state_rank")
+        },
+    }
+
+
+def _lora_iter(name: str, *, shard_size: int = _SHARD_SIZE) -> tuple[list, dict]:
+    root = f"run-1/{name}"
+    entries = [
+        _Entry(root, is_directory=True),
+        _Entry(f"{root}/adapter", is_directory=True),
+        _Entry(f"{root}/{beam_checkpoint.MARKER}", size=10),
+        _Entry(f"{root}/adapter/META.json", size=10),
+    ] + [
+        _Entry(f"{root}/{file}", size=shard_size if i == 0 else _SHARD_SIZE)
+        for i, file in enumerate(_manifest()["files"])
+    ]
+    return entries, {
+        f"{root}/{beam_checkpoint.MARKER}": json.dumps(_manifest()).encode()
+    }
+
+
+def _run(monkeypatch, entries: list, files: dict) -> TrainingRun:
+    files = {"run-1/latest_checkpointed_iteration.txt": b"2\n", **files}
+    volume = FakeCheckpointVolume(entries, files)
+    monkeypatch.setattr(checkpoint_mod.Volume, "from_name", lambda *a, **k: volume)
+    run = TrainingRun(
+        training_run_id="run-1",
+        framework=Framework.MILES,
+        config={},
+        app_name="miles",
+        source_model=ModelConfig(model_name="org/base", model_path="/hf/base"),
+    )
+    set_checkpoint_location(
+        run,
+        checkpoint_dir="/checkpoints/run-1",
+        checkpoints_volume_name="miles-checkpoints",
+        checkpoints_mount_path="/checkpoints",
+    )
+    return run
+
+
+def test_run_lists_a_complete_lora_adapter(monkeypatch, fake_volume) -> None:
+    entries, files = _lora_iter("iter_0000002")
+    run = _run(monkeypatch, entries, files)
+
+    [checkpoint] = run.checkpoints()
+
+    assert checkpoint.checkpoint_type is CheckpointType.lora
+    assert checkpoint.name == "iter_0000002"
+    assert checkpoint.path == "/checkpoints/run-1/iter_0000002/adapter"
+    assert checkpoint.checkpoints_volume_name == "miles-checkpoints"
+    # An adapter is served on its base model, so run.model keeps the base.
+    assert run.model.model_path == "/hf/base"
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["short_shard", "no_marker", "past_tracker"],
+)
+def test_run_hides_incomplete_lora_adapters(monkeypatch, fake_volume, case) -> None:
+    name = "iter_0000003" if case == "past_tracker" else "iter_0000002"
+    entries, files = _lora_iter(
+        name, shard_size=_SHARD_SIZE - 1 if case == "short_shard" else _SHARD_SIZE
+    )
+    if case == "no_marker":
+        entries = [e for e in entries if not e.path.endswith(beam_checkpoint.MARKER)]
+        files = {}
+    run = _run(monkeypatch, entries, files)
+
+    assert run.checkpoints() == []
+
+
+def test_adapter_completeness_is_shared_with_resume(tmp_path) -> None:
+    root = tmp_path / "iter_0000002"
+    (root / "adapter").mkdir(parents=True)
+    for name, size in _manifest()["files"].items():
+        (root / name).write_bytes(b"x" * size)
+    (root / beam_checkpoint.MARKER).write_text(json.dumps(_manifest()))
+    assert beam_checkpoint.complete_checkpoint(str(root))
+
+    (root / "adapter/adapter_megatron_rank1.pt").write_bytes(b"x")
+    assert not beam_checkpoint.complete_checkpoint(str(root))
+    assert not beam_checkpoint.adapter_files_complete(_manifest(), {})
+
+
+def _lora_checkpoint() -> Checkpoint:
+    return Checkpoint(
+        checkpoint_type=CheckpointType.lora,
+        name="iter_0000002",
+        path="/checkpoints/run-1/iter_0000002/adapter",
+        timestamp=1.0,
+        training_run_id="run-1",
+        checkpoints_volume_name="miles-checkpoints",
+        checkpoints_mount_path="/checkpoints",
+    )
+
+
+def test_conversion_is_reused_once_its_marker_exists(monkeypatch) -> None:
+    marker = f"run-1/iter_0000002/adapter_hf/{checkpoint_mod._CONVERT_COMPLETE_MARKER}"
+    monkeypatch.setattr(
+        checkpoint_mod.Volume,
+        "from_name",
+        lambda *a, **k: FakeCheckpointVolume([], {marker: b""}),
+    )
+    monkeypatch.setattr(
+        modal, "App", MagicMock(side_effect=AssertionError("converted again"))
+    )
+
+    path = convert_native_lora_checkpoint_to_peft(
+        _lora_checkpoint().path, ModelConfig(model_name="org/base"), "miles-checkpoints"
+    )
+
+    assert path == "/checkpoints/run-1/iter_0000002/adapter_hf"
+
+
+def test_conversion_runs_without_its_marker(monkeypatch) -> None:
+    monkeypatch.setattr(
+        checkpoint_mod.Volume, "from_name", lambda *a, **k: FakeCheckpointVolume([], {})
+    )
+    monkeypatch.setattr(modal, "App", MagicMock(side_effect=RuntimeError("convert")))
+
+    with pytest.raises(RuntimeError, match="convert"):
+        convert_native_lora_checkpoint_to_peft(
+            _lora_checkpoint().path,
+            ModelConfig(model_name="org/base"),
+            "miles-checkpoints",
+        )
+
+
+def _launch_lora(recipe=None) -> tuple[CustomDeployment, dict]:
+    captured: dict = {}
+    fake_app = MagicMock()
+    fake_app.app_id = "ap-test"
+
+    def _capture_build(**kwargs):
+        captured.update(kwargs)
+        return fake_app
+
+    with (
+        patch(
+            "modal_dojo.common.deployment.convert_native_lora_checkpoint_to_peft",
+            return_value="/checkpoints/run-1/iter_0000002/adapter_hf",
+        ),
+        patch(
+            "modal_dojo.deploy_recipes.sglang_recipe.serve_sglang.build_sglang_serve_app",
+            side_effect=_capture_build,
+        ),
+        patch(
+            "modal_dojo.common.deployment._run_coro",
+            return_value="https://example.modal.run",
+        ),
+    ):
+        deployment = CustomDeployment.launch(
+            ModelConfig(model_name="org/base", model_path="/hf/base"),
+            _lora_checkpoint(),
+            recipe=recipe or SglangRecipe(),
+        )
+    return deployment, captured
+
+
+def test_launch_serves_the_adapter_on_its_base_model() -> None:
+    deployment, captured = _launch_lora()
+
+    assert captured["model_path"] == "/hf/base"
+    assert captured["lora_adapter"] == (
+        "iter_0000002",
+        "/checkpoints/run-1/iter_0000002/adapter_hf",
+    )
+    assert captured["checkpoints_volume"] == "miles-checkpoints"
+    assert captured["checkpoints_mount_path"] == "/checkpoints"
+    # Its own app, so the base model's "base-serve" deployment is untouched.
+    assert captured["app_name"].startswith("base-")
+    assert captured["app_name"] != "base-serve"
+    assert deployment.served_model_name == "base"
+    assert deployment.request_model == "base:iter_0000002"
+
+
+def test_launch_refuses_a_lora_checkpoint_without_sglang() -> None:
+    with pytest.raises(DojoConfigError, match="SglangRecipe"):
+        _launch_lora(VllmRecipe())
+
+
+def test_chat_requests_the_adapter(monkeypatch) -> None:
+    from modal_dojo.common import deployment as deployment_module
+
+    body = {}
+
+    def post(url, *, json, timeout, headers):
+        body.update(json)
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"choices": [{"message": {"content": "OK"}}]}
+        return response
+
+    import requests
+
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(deployment_module, "_modal_proxy_auth_headers", dict)
+    deployment = CustomDeployment.model_construct(
+        deployment_id="test",
+        served_model_name="base",
+        adapter_name="iter_0000002",
+        url="https://example.test",
+    )
+
+    deployment.chat([{"role": "user", "content": "hi"}])
+
+    assert body["model"] == "base:iter_0000002"
+
+
+def test_sglang_app_loads_the_adapter_and_warms_it(monkeypatch) -> None:
+    captured: dict = {}
+
+    class FakeApp:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def server(self, **kwargs):
+            captured.update(kwargs)
+            return lambda cls: cls
+
+    with (
+        patch("modal.App", FakeApp),
+        patch("modal.Image"),
+        patch("modal.Volume"),
+        patch("modal_dojo.common.hf_secrets", return_value=[]),
+    ):
+        build_sglang_serve_app(
+            recipe=SglangRecipe(min_containers=1, scaledown_window=1200),
+            app_name="base-lora-serve",
+            model_path="/hf/base",
+            served_model_name="base",
+            checkpoints_volume="miles-checkpoints",
+            checkpoints_mount_path="/checkpoints",
+            lora_adapter=("iter_0000002", "/checkpoints/run-1/iter_0000002/adapter_hf"),
+        )
+
+    spec = json.loads(captured["env"][serving.SERVE_SPEC_ENV])
+    assert spec["server_args"]["--enable-lora"] == ""
+    assert spec["server_args"]["--lora-paths"] == (
+        "iter_0000002=/checkpoints/run-1/iter_0000002/adapter_hf"
+    )
+    assert spec["request_model"] == "base:iter_0000002"
+    assert captured["min_containers"] == 1
+    assert captured["scaledown_window"] == 1200
+
+
+def test_lora_checkpoints_are_not_full_weights() -> None:
+    with pytest.raises(DojoConfigError, match=r"CustomDeployment\.launch"):
+        convert_megatron_checkpoint_to_hf(
+            _lora_checkpoint(), ModelConfig(model_name="org/base")
+        )
+    with pytest.raises(DojoConfigError, match="lora_adapter_path"):
+        _megatron_load_dir(_lora_checkpoint())

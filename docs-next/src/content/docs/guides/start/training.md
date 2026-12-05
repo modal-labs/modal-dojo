@@ -85,6 +85,26 @@ correct = run_eval(deployment)
 print(f"percent correct: {correct:.1%}")
 ```
 
+### Serving a LoRA checkpoint
+
+A Miles native-LoRA run saves adapters, not full weights, so `run.checkpoints()` lists them with `CheckpointType.lora`. Endpoints load full weights only. Serve an adapter on its base model with `CustomDeployment` and an SGLang recipe instead:
+
+```python
+run = TrainingRun.from_id("bristled-pine-a7c3e91d4b2")
+checkpoint = run.latest_checkpoint()  # CheckpointType.lora
+
+deployment = CustomDeployment.launch(
+    run.model,  # the base model for a LoRA run
+    checkpoint,
+    recipe=SglangRecipe(gpu="H200", tp=8, min_containers=1),
+)
+deployment.wait_until_ready(timeout=40 * 60)
+print(deployment.chat([{"role": "user", "content": "Hello"}]))
+deployment.stop()
+```
+
+The first launch converts the adapter's rank shards to a PEFT adapter beside it (`iter_*/adapter_hf`); later launches reuse it. The server applies the adapter when a request's `model` is `deployment.request_model` (`<served name>:<iter_*>`), which `chat` and `generate` send. Requests for `deployment.served_model_name` alone get the base model from the same server. Pass the training run's SGLang flags, such as its LoRA backend, in `SglangRecipe.extra_server_args`.
+
 Or train the model further with the existing checkpoint as a starting point:
 
 ```python

@@ -45,6 +45,11 @@ class SglangRecipe(BaseDeployRecipe):
         startup_timeout:
             Maximum time in seconds for container startup and the SGLang readiness
             check.
+        min_containers:
+            Containers kept running with no traffic. One keeps a slow-starting
+            model warm between evaluations; scale it back to zero when done.
+        scaledown_window:
+            Seconds an idle container waits before it scales down.
     """
 
     _recipe_type: DeployRecipeType = field(default=DeployRecipeType.SGLANG, init=False)
@@ -66,6 +71,8 @@ class SglangRecipe(BaseDeployRecipe):
     environment_name: str | None = None
     deploy_strategy: str = "rolling"
     startup_timeout: int = 20 * 60
+    min_containers: int = 0
+    scaledown_window: int = 10 * 60
 
     def server_args(self, *, served_model_name: str) -> dict[str, str]:
         """Build SGLang launch arguments.
