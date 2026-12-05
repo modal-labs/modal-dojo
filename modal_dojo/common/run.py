@@ -129,6 +129,8 @@ class TrainingRun(BaseModel):
         metadata: Extra keys such as sweep ``group_id``.
         function_call_id: Modal FunctionCall id used to wait on the spawned run.
         app_name: Modal app name used as the default checkpoint volume prefix.
+        image_id: Modal image the run's containers used, when the launcher
+            records it (Miles). ``SglangRecipe.from_training_run`` serves on it.
         source_model: Model used for training.
         metrics: Final scalar metrics written at the end of the run.
     """
@@ -166,6 +168,7 @@ class TrainingRun(BaseModel):
     # is actually spawned by ``TrainConfig.launch()``.
     function_call_id: str = ""
     app_name: str = ""
+    image_id: str = ""
     source_model: Any = None
     metrics: dict[str, Any] = Field(default_factory=dict)
 

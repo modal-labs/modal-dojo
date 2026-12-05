@@ -224,8 +224,10 @@ class CustomDeployment(BaseModel):
                 Model configuration or Hugging Face model name.
             checkpoint:
                 Training checkpoint to convert and serve. A LoRA checkpoint is
-                converted to a PEFT adapter once and served on ``model``, the
-                base it was trained on, by SGLang.
+                converted to a PEFT adapter once, and a PEFT checkpoint is used
+                as is; either is served on ``model``, the base it was trained
+                on, by SGLang. Use ``SglangRecipe.from_training_run`` so the
+                server runs the SGLang build the adapter was trained against.
             recipe:
                 SGLang or vLLM serving recipe.
             app_name:
@@ -255,7 +257,10 @@ class CustomDeployment(BaseModel):
 
         adapter_name = ""
         adapter_path: str | None = None
-        if checkpoint is not None and checkpoint.checkpoint_type == CheckpointType.lora:
+        if checkpoint is not None and checkpoint.checkpoint_type in (
+            CheckpointType.lora,
+            CheckpointType.peft,
+        ):
             adapter_name = checkpoint.name
             if not isinstance(recipe, SglangRecipe):
                 raise DojoConfigError(
@@ -265,12 +270,21 @@ class CustomDeployment(BaseModel):
                 raise DojoConfigError(
                     "Cannot serve a LoRA checkpoint without checkpoints volume metadata."
                 )
-            adapter_path = convert_native_lora_checkpoint_to_peft(
-                checkpoint.path,
-                model,
-                checkpoint.checkpoints_volume_name,
-                checkpoint.checkpoints_mount_path or _CHECKPOINTS_MOUNT_FALLBACK,
-            )
+            if not adapter_name or any(c in adapter_name for c in ":= \t"):
+                # SGLang reads "<name>=<path>" and requests "<model>:<name>".
+                raise DojoConfigError(
+                    f"LoRA adapter name {adapter_name!r} must be non-empty without "
+                    "':', '=' or whitespace; pass Checkpoint.from_volume(name=...)."
+                )
+            if checkpoint.checkpoint_type == CheckpointType.peft:
+                adapter_path = checkpoint.path
+            else:
+                adapter_path = convert_native_lora_checkpoint_to_peft(
+                    checkpoint.path,
+                    model,
+                    checkpoint.checkpoints_volume_name,
+                    checkpoint.checkpoints_mount_path or _CHECKPOINTS_MOUNT_FALLBACK,
+                )
 
         if adapter_path is None and checkpoint is not None and checkpoint.path:
             model_path = checkpoint.path

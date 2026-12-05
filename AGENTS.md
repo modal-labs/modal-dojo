@@ -92,7 +92,7 @@ Launchers use `resolve_caller_module()` (in `common/framework.py`) to find the u
 
 ### TrainingRun persistence
 
-`TrainingRun` is written to the metadata volume (`MetadataStore.TRAINING_RUNS`, keyed by `training_run_id`). `TrainConfig.train()` and `TrainingRun.from_id` return that handle. `.model` reconstructs a `ModelConfig` pointing at the latest megatron checkpoint. `.checkpoints()` also lists Miles native-LoRA adapters as `CheckpointType.lora`; for those `.model` stays the base model, and `CustomDeployment.launch` serves the adapter on it. A dashboard-only blob may also be written to `MetadataStore.TRAIN_RESULTS`.
+`TrainingRun` is written to the metadata volume (`MetadataStore.TRAINING_RUNS`, keyed by `training_run_id`). `TrainConfig.train()` and `TrainingRun.from_id` return that handle. `.model` reconstructs a `ModelConfig` pointing at the latest megatron checkpoint. `.checkpoints()` also lists Miles native-LoRA adapters as `CheckpointType.lora`; for those `.model` stays the base model, and `CustomDeployment.launch` serves the adapter on it. Miles launches record the built image as `TrainingRun.image_id`; `SglangRecipe.from_training_run(run)` serves on that image with the run's rollout SGLang settings, and `Checkpoint.from_volume` wraps an adapter exported outside a run (`CheckpointType.peft`). A dashboard-only blob may also be written to `MetadataStore.TRAIN_RESULTS`.
 
 ### Tutorial system
 

@@ -57,13 +57,21 @@ def build_sglang_serve_app(
         "SGLANG_TIMEOUT_KEEP_ALIVE": "300",
         **(recipe.env_vars or {}),
     }
-    image = (
-        Image.from_registry(recipe.sglang_image)
-        .entrypoint([])
-        .run_commands("rm -rf /root/.cache/huggingface")
-        # pydantic_core in the nightly image needs typing_extensions>=4.13 (Sentinel)
-        .uv_pip_install("typing_extensions==4.16.0")
-    )
+    if recipe.sglang_image.startswith("im-"):
+        # A built Modal image, such as a training run's: serve on it as is.
+        image = (
+            Image.from_id(recipe.sglang_image)
+            .entrypoint([])
+            .run_commands("rm -rf /root/.cache/huggingface")
+        )
+    else:
+        image = (
+            Image.from_registry(recipe.sglang_image)
+            .entrypoint([])
+            .run_commands("rm -rf /root/.cache/huggingface")
+            # pydantic_core in the nightly image needs typing_extensions>=4.13 (Sentinel)
+            .uv_pip_install("typing_extensions==4.16.0")
+        )
     # Brand-new model architectures (e.g. deepseek_v4 on older SGLang tags)
     # aren't in released transformers yet; install from git so AutoConfig
     # recognizes them. Skip when the image already ships a compatible
@@ -130,6 +138,7 @@ def build_sglang_serve_app(
                     "port": sglang_port,
                     "tp": recipe.tp,
                     "dp": recipe.dp,
+                    "rollout_server_args": recipe.rollout_server_args or {},
                     "server_args": server_args,
                     "startup_timeout": startup_timeout,
                 }

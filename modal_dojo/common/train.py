@@ -29,6 +29,7 @@ from modal_dojo.common.memory_estimate import maybe_warn_gpu_oom
 from modal_dojo.common.modal_urls import modal_app_dashboard_url
 from modal_dojo.common.models import ModelConfig
 from modal_dojo.common.run import TrainingRun, metric_run_id_for_attempt
+from modal_dojo.common.run_image import run_image_id
 from modal_dojo.common.status import (
     FrameworkStatus,
     MilesStatus,
@@ -413,6 +414,7 @@ def launch_detached(
                     run_record.modal_app_url = modal_app_dashboard_url(
                         run_record.modal_app_id
                     )
+                    run_record.image_id = run_image_id(app)
                     if show_output:
                         status_display.set_modal_app_url(run_record.modal_app_url)
                     try:

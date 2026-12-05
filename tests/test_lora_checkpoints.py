@@ -198,7 +198,7 @@ def test_conversion_runs_without_its_marker(monkeypatch) -> None:
         )
 
 
-def _launch_lora(recipe=None) -> tuple[CustomDeployment, dict]:
+def _launch_lora(recipe=None, checkpoint=None) -> tuple[CustomDeployment, dict]:
     captured: dict = {}
     fake_app = MagicMock()
     fake_app.app_id = "ap-test"
@@ -211,7 +211,7 @@ def _launch_lora(recipe=None) -> tuple[CustomDeployment, dict]:
         patch(
             "modal_dojo.common.deployment.convert_native_lora_checkpoint_to_peft",
             return_value="/checkpoints/run-1/iter_0000002/adapter_hf",
-        ),
+        ) as convert,
         patch(
             "modal_dojo.deploy_recipes.sglang_recipe.serve_sglang.build_sglang_serve_app",
             side_effect=_capture_build,
@@ -223,9 +223,10 @@ def _launch_lora(recipe=None) -> tuple[CustomDeployment, dict]:
     ):
         deployment = CustomDeployment.launch(
             ModelConfig(model_name="org/base", model_path="/hf/base"),
-            _lora_checkpoint(),
+            checkpoint or _lora_checkpoint(),
             recipe=recipe or SglangRecipe(),
         )
+    captured["converted"] = convert.called
     return deployment, captured
 
 
@@ -322,3 +323,160 @@ def test_lora_checkpoints_are_not_full_weights() -> None:
         )
     with pytest.raises(DojoConfigError, match="lora_adapter_path"):
         _megatron_load_dir(_lora_checkpoint())
+
+
+def test_an_exported_peft_adapter_is_served_as_is() -> None:
+    checkpoint = Checkpoint.from_volume(
+        "exported-checkpoints", "run-7/iter_0000199/adapter"
+    )
+
+    assert checkpoint.checkpoint_type is CheckpointType.peft
+    assert checkpoint.name == "iter_0000199"
+    assert checkpoint.path == "/checkpoints/run-7/iter_0000199/adapter"
+
+    deployment, captured = _launch_lora(checkpoint=checkpoint)
+
+    assert captured["converted"] is False
+    assert captured["lora_adapter"] == (
+        "iter_0000199",
+        "/checkpoints/run-7/iter_0000199/adapter",
+    )
+    assert captured["checkpoints_volume"] == "exported-checkpoints"
+    assert deployment.request_model == "base:iter_0000199"
+
+
+@pytest.mark.parametrize("path", ["", "/", "../outside", "run/../../outside"])
+def test_from_volume_stays_on_the_volume(path: str) -> None:
+    with pytest.raises(DojoConfigError):
+        Checkpoint.from_volume("exported-checkpoints", path)
+
+
+def test_adapter_names_that_break_sglang_routing_are_refused() -> None:
+    checkpoint = Checkpoint.from_volume("vol", "run/adapter", name="a:b")
+    with pytest.raises(DojoConfigError, match="adapter name"):
+        _launch_lora(checkpoint=checkpoint)
+
+
+def _trained_run(image_id: str = "im-rollout") -> TrainingRun:
+    return TrainingRun(
+        training_run_id="run-1",
+        framework=Framework.MILES,
+        image_id=image_id,
+        config={
+            "recipe": {
+                "gpu_type": "H200",
+                "rollout_num_gpus_per_engine": 8,
+                "sglang_lora_backend": "triton",
+                "sglang_max_lora_rank": 32,
+                "sglang_context_length": 32768,
+                "sglang_server_concurrency": None,
+                "sglang_config": {"engines": 2},
+                "lora_rank": 32,
+            }
+        },
+    )
+
+
+def test_recipe_from_training_run_uses_its_image_gpus_and_sglang_settings() -> None:
+    recipe = SglangRecipe.from_training_run(_trained_run(), context_length=65536)
+
+    assert recipe.sglang_image == "im-rollout"
+    assert recipe.install_transformers_from_git is False
+    assert recipe.gpu == "H200"
+    assert recipe.tp == 8
+    # Unset values and Miles' own engine-layout YAML are not server arguments.
+    assert recipe.rollout_server_args == {
+        "lora_backend": "triton",
+        "max_lora_rank": 32,
+        "context_length": 32768,
+    }
+    # An explicit setting overrides the run's.
+    assert recipe.server_args(served_model_name="base")["--context-length"] == "65536"
+
+
+def test_recipe_from_a_run_without_an_image_needs_one() -> None:
+    with pytest.raises(DojoConfigError, match="sglang_image"):
+        SglangRecipe.from_training_run(_trained_run(image_id=""))
+    recipe = SglangRecipe.from_training_run(
+        _trained_run(image_id=""), sglang_image="im-old"
+    )
+    assert recipe.sglang_image == "im-old"
+
+
+def test_rollout_settings_this_sglang_accepts_become_flags() -> None:
+    from modal_dojo.deploy_recipes.sglang_recipe._sglang_endpoint import (
+        build_server_cmd,
+        merge_rollout_server_args,
+    )
+
+    merged, dropped = merge_rollout_server_args(
+        {"--context-length": "65536"},
+        {
+            "lora_backend": "triton",
+            "lora_strict_loading": True,
+            "enable_dp_lm_head": False,
+            "cuda_graph_bs": [1, 2, 4],
+            "context_length": 32768,
+            "router_policy": "round_robin",
+        },
+        accepted={
+            "lora_backend",
+            "lora_strict_loading",
+            "enable_dp_lm_head",
+            "cuda_graph_bs",
+            "context_length",
+        },
+    )
+
+    assert merged == {
+        "--lora-backend": "triton",
+        "--lora-strict-loading": "",
+        "--cuda-graph-bs": ["1", "2", "4"],
+        "--context-length": "65536",
+    }
+    assert dropped == ["router_policy"]
+    cmd = build_server_cmd(model_path="/hf/base", extra_server_args=merged)
+    index = cmd.index("--cuda-graph-bs")
+    assert cmd[index : index + 4] == ["--cuda-graph-bs", "1", "2", "4"]
+
+
+def test_sglang_app_serves_on_a_modal_image_id() -> None:
+    captured: dict = {}
+
+    class FakeApp:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def server(self, **kwargs):
+            captured.update(kwargs)
+            return lambda cls: cls
+
+    with (
+        patch("modal.App", FakeApp),
+        patch("modal.Image") as image,
+        patch("modal.Volume"),
+        patch("modal_dojo.common.hf_secrets", return_value=[]),
+    ):
+        build_sglang_serve_app(
+            recipe=SglangRecipe.from_training_run(_trained_run()),
+            app_name="base-serve",
+            model_path="/hf/base",
+            served_model_name="base",
+        )
+
+    image.from_id.assert_called_once_with("im-rollout")
+    image.from_registry.assert_not_called()
+    spec = json.loads(captured["env"][serving.SERVE_SPEC_ENV])
+    assert spec["rollout_server_args"]["lora_backend"] == "triton"
+
+
+def test_run_image_id_is_the_built_image() -> None:
+    from modal_dojo.common.run_image import remember_run_image, run_image_id
+
+    app, built, unbuilt = object.__new__(modal.App), MagicMock(), object()
+    built.object_id = "im-built"
+    remember_run_image(app, built)
+    assert run_image_id(app) == "im-built"
+    remember_run_image(app, unbuilt)
+    assert run_image_id(app) == ""
+    assert run_image_id(object.__new__(modal.App)) == ""

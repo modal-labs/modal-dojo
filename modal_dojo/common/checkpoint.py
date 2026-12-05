@@ -41,6 +41,9 @@ class CheckpointType(Enum):
     # A Miles native-LoRA adapter (``iter_*/adapter``). It is served on its base
     # model; training cannot resume from it through ``resume_from_checkpoint``.
     lora = "lora"
+    # A PEFT adapter directory (``adapter_config.json`` and
+    # ``adapter_model.safetensors``), served on its base model as is.
+    peft = "peft"
 
 
 @dataclass
@@ -73,6 +76,52 @@ class Checkpoint:
         """Path relative to the checkpoints volume mount."""
         return volume_relative_path(
             self.path, self.checkpoints_mount_path or _CHECKPOINTS_MOUNT_FALLBACK
+        )
+
+    @classmethod
+    def from_volume(
+        cls,
+        volume_name: str,
+        path: str,
+        *,
+        checkpoint_type: CheckpointType = CheckpointType.peft,
+        name: str = "",
+        training_run_id: str = "",
+    ) -> Checkpoint:
+        """A checkpoint at ``path`` on a Modal Volume that no run lists.
+
+        Use it for an adapter exported outside the Dojo's own layout, such as a
+        PEFT adapter written by another pipeline.
+
+        Args:
+            volume_name: Modal Volume that holds the checkpoint.
+            path: Directory relative to the volume root.
+            checkpoint_type: Layout of that directory. Defaults to a PEFT adapter.
+            name: Checkpoint name, and the adapter name requests use. Defaults
+                to the nearest ``iter_*`` directory in ``path``, else its basename.
+            training_run_id: Run that produced it, when known.
+        """
+        relative = path.strip("/")
+        if not relative:
+            raise DojoConfigError(
+                "Checkpoint path must name a directory on the volume."
+            )
+        absolute, _ = require_within_volume_mount(
+            posixpath.join(_CHECKPOINTS_MOUNT_FALLBACK, relative),
+            _CHECKPOINTS_MOUNT_FALLBACK,
+        )
+        parts = relative.split("/")
+        default_name = next(
+            (part for part in reversed(parts) if part.startswith("iter_")), parts[-1]
+        )
+        return cls(
+            checkpoint_type=checkpoint_type,
+            name=name or default_name,
+            path=absolute,
+            timestamp=0.0,
+            training_run_id=training_run_id,
+            checkpoints_volume_name=volume_name,
+            checkpoints_mount_path=_CHECKPOINTS_MOUNT_FALLBACK,
         )
 
 
@@ -243,7 +292,7 @@ def convert_megatron_checkpoint_to_hf(
     """Convert a Megatron checkpoint to Hugging Face format."""
     if checkpoint.checkpoint_type == CheckpointType.hf:
         return checkpoint
-    if checkpoint.checkpoint_type == CheckpointType.lora:
+    if checkpoint.checkpoint_type in (CheckpointType.lora, CheckpointType.peft):
         # Endpoint.launch reaches here too: Modal Endpoints load full weights only.
         raise DojoConfigError(
             "A LoRA checkpoint is an adapter, not full weights. Serve it on its "
