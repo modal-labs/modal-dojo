@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 HF_CACHE_PATH = PurePosixPath("/root/.cache/huggingface")
 DATA_PATH = PurePosixPath("/data")
 CHECKPOINTS_PATH = PurePosixPath("/checkpoints")
+TRITON_CACHE_PATH = PurePosixPath("/root/.triton/cache")
 
 
 def _safe_data_key(cache_key: str) -> str:
