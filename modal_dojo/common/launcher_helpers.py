@@ -57,6 +57,7 @@ from modal_dojo.train_recipes.base import (
     CHECKPOINTS_PATH,
     DATA_PATH,
     HF_CACHE_PATH,
+    TRITON_CACHE_PATH,
 )
 
 
@@ -165,6 +166,7 @@ def create_training_volumes(
     volume_prefix: str,
     data_volume_name: str | None = None,
     mount_metadata: bool = False,
+    kernel_cache: bool = False,
 ) -> tuple[str, str, dict[str, Volume]]:
     def volume(volume_name: str) -> Volume:
         return Volume.from_name(volume_name, create_if_missing=True)
@@ -185,7 +187,18 @@ def create_training_volumes(
         from modal_dojo.utils.metadata import METADATA_VOLUME_NAME
 
         volumes["/metadata"] = volume(METADATA_VOLUME_NAME)
+    if kernel_cache:
+        volumes[str(TRITON_CACHE_PATH)] = volume("triton-cache")
     return name, mount, volumes
+
+
+def training_environment(recipe: Any) -> dict[str, str]:
+    """The recipe's ``environment``, with Triton's cache kept in place for ``kernel_cache``."""
+    environment = dict(recipe.environment)
+    if recipe.kernel_cache:
+        environment.setdefault("TRITON_CACHE_DIR", str(TRITON_CACHE_PATH))
+        environment.setdefault("TRITON_CACHE_AUTOTUNING", "1")
+    return environment
 
 
 def experimental_options(recipe: Any, *, clustered: bool = True) -> dict[str, Any]:
