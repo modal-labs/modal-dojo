@@ -31,6 +31,7 @@ from .qwen3_5_9b import Qwen3_5_9B
 from .qwen3_6_35b import Qwen3_6_35B
 from .qwen3_6_27b import Qwen3_6_27B
 from .qwen3_8_27b import Qwen3_8_27B
+from .qwen4_35b import Qwen4_35B
 from .qwen3_asr_1_7b import Qwen3_ASR_1_7B
 from .qwen3_vl_8b import Qwen3_VL_8B
 
@@ -70,6 +71,7 @@ __all__ = [
     "Qwen3_6_35B",
     "Qwen3_6_27B",
     "Qwen3_8_27B",
+    "Qwen4_35B",
     "Qwen3_ASR_1_7B",
     "Qwen3_VL_8B",
 ]

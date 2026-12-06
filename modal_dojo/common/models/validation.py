@@ -33,6 +33,7 @@ from .qwen3_8_27b import Qwen3_8_27B
 from .qwen3_8b import Qwen3_8B
 from .qwen3_asr_1_7b import Qwen3_ASR_1_7B
 from .qwen3_vl_8b import Qwen3_VL_8B
+from .qwen4_35b import Qwen4_35B
 
 
 @dataclass(frozen=True)
@@ -164,6 +165,9 @@ VALIDATION_CONFIGS: set[_ValidationConfig] = {
         DeepSeek_V4_1_Flash_LoRA,
         Framework.MILES,
         timeout_s=4 * 60 * 60,
+    ),
+    _ValidationConfig(
+        "Qwen4-35B-A3B", Qwen4_35B, Framework.MILES, timeout_s=3 * 60 * 60
     ),
     _ValidationConfig("Kimi-K3", Kimi_K3, Framework.MILES, timeout_s=3 * 60 * 60),
 }

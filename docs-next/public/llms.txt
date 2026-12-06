@@ -93,6 +93,7 @@ Repo: https://github.com/modal-labs/modal-dojo
 - [Qwen3_8B](https://dojo.modal.dev/reference/qwen3_8b)
 - [Qwen3_ASR_1_7B](https://dojo.modal.dev/reference/qwen3_asr_1_7b)
 - [Qwen3_VL_8B](https://dojo.modal.dev/reference/qwen3_vl_8b)
+- [Qwen4_35B](https://dojo.modal.dev/reference/qwen4_35b)
 - [ToolCall](https://dojo.modal.dev/reference/toolcall)
 
 ### Datasets
@@ -135,6 +136,7 @@ Repo: https://github.com/modal-labs/modal-dojo
 - [Qwen3_8B_Recipe](https://dojo.modal.dev/reference/qwen3_8b_recipe)
 - [Qwen3_ASR_1_7B_Recipe](https://dojo.modal.dev/reference/qwen3_asr_1_7b_recipe)
 - [Qwen3_VL_8B_Recipe](https://dojo.modal.dev/reference/qwen3_vl_8b_recipe)
+- [Qwen4_35B_Miles_Recipe](https://dojo.modal.dev/reference/qwen4_35b_miles_recipe)
 - [SlimeRecipe](https://dojo.modal.dev/reference/slimerecipe)
 
 ### Training

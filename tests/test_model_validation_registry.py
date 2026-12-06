@@ -113,6 +113,7 @@ def test_unknown_model_names_are_rejected():
         ("Inkling-Small", "Inkling_Small_Recipe"),
         ("Inkling-Small-LoRA", "Inkling_Small_LoRA_Recipe"),
         ("Qwen3.6-35B-A3B", "Qwen3_6_35B_Recipe"),
+        ("Qwen4-35B-A3B", "Qwen4_35B_Miles_Recipe"),
     ],
 )
 def test_named_validation_resolves_expected_recipe(name, recipe_cls_name):
