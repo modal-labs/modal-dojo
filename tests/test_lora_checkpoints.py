@@ -440,6 +440,25 @@ def test_rollout_settings_this_sglang_accepts_become_flags() -> None:
     assert cmd[index : index + 4] == ["--cuda-graph-bs", "1", "2", "4"]
 
 
+def test_server_arg_names_come_from_sglangs_cli_parser() -> None:
+    from modal_dojo.deploy_recipes.sglang_recipe._sglang_endpoint import (
+        server_arg_names,
+    )
+
+    class StructServerArgs:
+        """Like ServerArgs in SGLang builds where it is a msgspec Struct, not a dataclass."""
+
+        @staticmethod
+        def add_cli_args(parser) -> None:
+            parser.add_argument("--lora-use-virtual-experts", action="store_true")
+            parser.add_argument("--tp-size", type=int)
+
+    assert server_arg_names(StructServerArgs) == {
+        "lora_use_virtual_experts",
+        "tp_size",
+    }
+
+
 def test_sglang_app_serves_on_a_modal_image_id() -> None:
     captured: dict = {}
 
