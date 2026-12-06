@@ -21,7 +21,7 @@ import shlex
 import subprocess
 import time
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from modal import App, Image, Secret
 
@@ -93,7 +93,7 @@ from .modal_helpers.utils import (
 from modal_dojo.common.budget import driver_budget_env
 from modal_dojo.common.budget_stop_patch import encoded_patch as budget_stop_patch
 from modal_dojo.common.patches import _MEGATRON_PATCHES, encode_patch
-from modal_dojo.common.checkpoint import Checkpoint
+from modal_dojo.common.checkpoint import Checkpoint, CheckpointType
 from modal_dojo.common.framework import Framework
 
 
@@ -359,6 +359,17 @@ def _preflight_wandb(wandb_cfg: WandbConfig) -> str:
     return preflight_wandb(wandb_cfg)
 
 
+def _is_trained_reference_checkpoint(
+    checkpoint: Checkpoint | None, save_path: str
+) -> bool:
+    """Return True when ``save_path`` is the parent of a user-selected Megatron checkpoint."""
+    return (
+        checkpoint is not None
+        and checkpoint.checkpoint_type == CheckpointType.megatron
+        and PurePosixPath(checkpoint.path).parent == PurePosixPath(save_path)
+    )
+
+
 def build_slime_app(
     *,
     training_run_id: str,
@@ -607,6 +618,18 @@ def build_slime_app(
         checkpoints_volume.reload()
 
         save_path = str(slime.ref_load)
+        if _is_trained_reference_checkpoint(checkpoint, save_path):
+            # A trained policy deliberately used as the KL reference is not an
+            # HF conversion cache; never delete it for missing conversion metadata.
+            assert checkpoint is not None
+            if not is_complete_torch_dist_checkpoint_dir(checkpoint.path):
+                raise ValueError(
+                    f"Selected reference checkpoint is incomplete: {checkpoint.path}"
+                )
+            print(f"Using selected trained reference checkpoint at {checkpoint.path}.")
+            if training_run_id:
+                flush_status_reporter(timeout_seconds=2.0)
+            return None
         current_config = _build_conversion_config(slime, model=model)
         cache_status, stored_config = _checkpoint_conversion_cache_status(
             save_path, current_config
@@ -955,15 +978,17 @@ def build_slime_app(
             print(slime.gpu_allocation.summary())
 
             await set_status(SlimeStatus.ROLLOUT_INITIALIZING)
-            async with cluster.forward_dashboard() as tunnel:
-                print(f"Ray dashboard: {tunnel.url}")
-                await shared.run_training_attempts(
-                    cluster=cluster,
-                    recipe=slime,
-                    run_record=run_record,
-                    runtime_env=runtime_env,
-                    build_cmd=build_cmd,
-                )
+            # Do not open a modal.forward tunnel for Ray's dashboard: forwarded
+            # URLs are public and Ray's dashboard has no authentication, allowing
+            # arbitrary job submission to the head node. Jobs are submitted over
+            # 127.0.0.1, matching Miles.
+            await shared.run_training_attempts(
+                cluster=cluster,
+                recipe=slime,
+                run_record=run_record,
+                runtime_env=runtime_env,
+                build_cmd=build_cmd,
+            )
 
             return await shared.complete_training_run(
                 run_record,
