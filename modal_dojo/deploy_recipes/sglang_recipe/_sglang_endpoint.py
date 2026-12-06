@@ -26,6 +26,20 @@ DEFAULT_OPERATIONAL_ARGS: dict[str, str] = {
 }
 
 
+def server_arg_names(server_args_cls: Any) -> set[str]:
+    """Argument names ``sglang.launch_server`` accepts, from SGLang's own CLI parser.
+
+    ``server_args_cls`` is ``sglang.srt.server_args.ServerArgs``. It is a
+    dataclass in some SGLang builds and a msgspec ``Struct`` in others, but
+    every build registers its flags through ``ServerArgs.add_cli_args``.
+    """
+    import argparse
+
+    parser = argparse.ArgumentParser(add_help=False)
+    server_args_cls.add_cli_args(parser)
+    return {action.dest for action in parser._actions}
+
+
 def rollout_server_flags(
     rollout_args: Mapping[str, Any], accepted: Collection[str]
 ) -> dict[str, str | list[str]]:
