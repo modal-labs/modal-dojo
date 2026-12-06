@@ -79,7 +79,11 @@ from modal_dojo.train_recipes.miles_recipe.recipe import (
 )
 from modal_dojo.common.budget import driver_budget_env
 from modal_dojo.common.budget_stop_patch import encoded_patch as budget_stop_patch
-from modal_dojo.common.patches import _MEGATRON_PATCHES, encode_patch
+from modal_dojo.common.patches import (
+    _MEGATRON_PATCHES,
+    encode_patch,
+    training_control_patch_command,
+)
 from modal_dojo.frameworks.miles.modal_helpers.utils import (
     build_train_cmd,
     get_checkpoint_conversion_policy,
@@ -260,7 +264,8 @@ def _build_miles_base_image(
     )
 
     image = image.run_commands(
-        f"echo {_PATCH_CHECKPOINT_COMMIT_B64} | base64 -d | python3"
+        f"echo {_PATCH_CHECKPOINT_COMMIT_B64} | base64 -d | python3",
+        training_control_patch_command(MILES_ROOT, train_async=recipe.train_async),
     )
 
     return image

@@ -46,6 +46,7 @@ from modal_dojo.utils.metadata import (
 )
 
 if TYPE_CHECKING:
+    from modal_dojo.common.run_control import RunControlStatus, StopRequest
     from modal_dojo.common.checkpoint import Checkpoint
     from modal_dojo.common.dashboard_components import DashboardComponent
     from modal_dojo.common.training_rollout import TrainingRolloutResult
@@ -416,7 +417,8 @@ class TrainingRun(BaseModel):
         self.wait(timeout=timeout)
         if stop_app_on_success:
             self.close()
-        print(f"Training complete: {self.training_run_id}")
+        outcome = "stopped" if self.status is TrainingRunStatus.STOPPED else "complete"
+        print(f"Training {outcome}: {self.training_run_id}")
         return self
 
     @classmethod
@@ -448,6 +450,30 @@ class TrainingRun(BaseModel):
         from modal_dojo.common.modal_lifecycle import stop_app
 
         stop_app(self.modal_app_id)
+
+    def stop_at(self, step: int) -> StopRequest:
+        """Request a checkpoint and graceful stop after absolute rollout step N.
+
+        Step numbers are one-based, matching the dashboard. The target may be
+        revised up to the original horizon until stopping begins. This returns
+        a submission receipt; use ``control_status()`` to check acknowledgment.
+        A target already passed stops after the current training update. The
+        training driver must have started with dynamic stopping support.
+        """
+        from modal_dojo.common.run_control import request_stop
+
+        self._reload()
+        if self.status is not TrainingRunStatus.RUNNING:
+            raise ValueError(
+                f"Cannot change the stop target of a {self.status.value} run."
+            )
+        return request_stop(self.training_run_id, step)
+
+    def control_status(self) -> RunControlStatus:
+        """Read the requested stop target and the trainer's acknowledgment."""
+        from modal_dojo.common.run_control import control_status
+
+        return control_status(self.training_run_id)
 
     def __enter__(self) -> "TrainingRun":
         return self
