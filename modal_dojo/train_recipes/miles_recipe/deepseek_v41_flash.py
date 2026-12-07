@@ -45,9 +45,7 @@ _PATCH_DIR = (
 # Build-time shims for gaps in the bundled sources; see each script's docstring.
 _PATCHES = (
     "patch_deepseek_v41_router_registration",
-    "patch_deepseek_v41_checksum_audit",
     "patch_deepseek_v41_checksum_cache",
-    "patch_deepseek_v41_checksum_offsets",
     "patch_deepseek_v41_fp4_dequant_block",
     "patch_deepseek_v41_vision_topk_capture",
 )
@@ -66,10 +64,6 @@ class DeepSeek_V4_1_Flash_Recipe(MilesRecipe):
 
     model_config_class: ClassVar[type[ModelConfig]] = DeepSeek_V4_1_Flash
 
-    docker_image: str = (
-        "modalresearch/miles:dojo-dsv41-h200-ea751aac8-1@sha256:"
-        "5534ed5966cca234b9f98eb1f331b7a274adf75437b0e5766baa41d8cd884c7d"
-    )
     image_run_commands: list[str] = field(default_factory=_image_patches)
     gpu_type: str = "H200"
     # Unset picks a per-GPU limit from _MEMORY_LIMIT_MIB_BY_GPU.
@@ -100,10 +94,6 @@ class DeepSeek_V4_1_Flash_Recipe(MilesRecipe):
             "CONVERT_DEQUANT_HF_WEIGHTS": "1",
             "NCCL_CUMEM_ENABLE": "1",
             "SGLANG_SKIP_CHECKPOINT_LOAD_CHECK": "1",
-            # Upstream's default no-save launcher skips engine audit hashes.
-            # Keep our checkpoint/audit output without hashing the full model
-            # after each sync; the patch retains hashes for the event analyzer.
-            "MILES_SKIP_ENGINE_WEIGHT_CHECKSUM": "1",
             # Upstream serves an FP4→FP8 pre-converted checkpoint
             # (SGLANG_DSV4_FP4_EXPERTS=0). We load the public release, whose
             # routed experts are packed mxfp4, so the engine must expect FP4
@@ -118,10 +108,6 @@ class DeepSeek_V4_1_Flash_Recipe(MilesRecipe):
             "SGLANG_OPT_FP8_WO_A_GEMM": "0",
             "SGLANG_OPT_FUSE_WQA_WKV": "0",
             "SGLANG_DISABLE_MULTIMEM_AG": "1",
-            # Frozen Engram tables are omitted from weight sync. Keep them in
-            # shared host memory so engine offload cannot discard their values.
-            "SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE": "1",
-            "SGLANG_DSV41_ENGRAM_HOST_TABLE_LAYOUT": "shared",
             "TORCHINDUCTOR_COMPILE_THREADS": "1",
             "PYTHONFAULTHANDLER": "1",
             # Paired with --deterministic-mode below.
@@ -214,6 +200,8 @@ class DeepSeek_V4_1_Flash_Recipe(MilesRecipe):
     rollout_num_gpus_per_engine: int = 8
     sglang_ep_size: int = 8
     sglang_dp_size: int = 1
+    # One host table shared by the ranks of each node-local TP8 engine.
+    sglang_engram_config: str | None = '{"placement":"cpu","replication":"per_node"}'
     sglang_attention_backend: str = "dsv4"
     sglang_moe_runner_backend: str = "auto"
     # Host-backed Engram removes ~23 GiB of frozen tables per H200. Keep more

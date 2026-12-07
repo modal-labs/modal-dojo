@@ -35,7 +35,14 @@ def build_sglang_serve_app(
     checkpoints_volume: "Volume | str | None" = None,
     checkpoints_mount_path: str | None = None,
     unauthenticated: bool = False,
+    lora_adapter: tuple[str, str] | None = None,
 ) -> "App":
+    """Build the serving app.
+
+    ``lora_adapter`` is ``(name, path)`` for a PEFT adapter on the checkpoints
+    volume. SGLang loads it beside ``model_path``, the base model, and applies
+    it to requests whose ``model`` is ``<served_model_name>:<name>``.
+    """
     from modal import App, Image, Volume
 
     from modal_dojo.common import hf_secrets
@@ -50,13 +57,21 @@ def build_sglang_serve_app(
         "SGLANG_TIMEOUT_KEEP_ALIVE": "300",
         **(recipe.env_vars or {}),
     }
-    image = (
-        Image.from_registry(recipe.sglang_image)
-        .entrypoint([])
-        .run_commands("rm -rf /root/.cache/huggingface")
-        # pydantic_core in the nightly image needs typing_extensions>=4.13 (Sentinel)
-        .uv_pip_install("typing_extensions==4.16.0")
-    )
+    if recipe.sglang_image.startswith("im-"):
+        # A built Modal image, such as a training run's: serve on it as is.
+        image = (
+            Image.from_id(recipe.sglang_image)
+            .entrypoint([])
+            .run_commands("rm -rf /root/.cache/huggingface")
+        )
+    else:
+        image = (
+            Image.from_registry(recipe.sglang_image)
+            .entrypoint([])
+            .run_commands("rm -rf /root/.cache/huggingface")
+            # pydantic_core in the nightly image needs typing_extensions>=4.13 (Sentinel)
+            .uv_pip_install("typing_extensions==4.16.0")
+        )
     # Brand-new model architectures (e.g. deepseek_v4 on older SGLang tags)
     # aren't in released transformers yet; install from git so AutoConfig
     # recognizes them. Skip when the image already ships a compatible
@@ -99,11 +114,18 @@ def build_sglang_serve_app(
     server_args = recipe.server_args(served_model_name=served_model_name)
     if revision:
         server_args["--revision"] = revision
+    request_model = served_model_name
+    if lora_adapter is not None:
+        adapter_name, adapter_path = lora_adapter
+        server_args["--enable-lora"] = ""
+        server_args["--lora-paths"] = f"{adapter_name}={adapter_path}"
+        request_model = f"{served_model_name}:{adapter_name}"
 
     app.SGLangEndpoint = app.server(
         image=image,
         gpu=gpu_spec,
-        scaledown_window=10 * 60,
+        min_containers=recipe.min_containers,
+        scaledown_window=recipe.scaledown_window,
         startup_timeout=startup_timeout,
         volumes=volumes,
         secrets=hf_secrets(),
@@ -112,9 +134,11 @@ def build_sglang_serve_app(
                 {
                     "model_path": model_path,
                     "served_model_name": served_model_name,
+                    "request_model": request_model,
                     "port": sglang_port,
                     "tp": recipe.tp,
                     "dp": recipe.dp,
+                    "rollout_server_args": recipe.rollout_server_args or {},
                     "server_args": server_args,
                     "startup_timeout": startup_timeout,
                 }

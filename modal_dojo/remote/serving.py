@@ -58,12 +58,18 @@ class Server:
 
 class SGLangEndpoint:
     """SGLang server. Spec keys: ``model_path``, ``served_model_name``,
-    ``port``, ``tp``, ``dp``, ``server_args``, ``startup_timeout``."""
+    ``port``, ``tp``, ``dp``, ``server_args``, ``startup_timeout``, and
+    optionally ``request_model``, the ``model`` warmup requests send (a LoRA
+    deployment's ``<served_model_name>:<adapter>``, so a bad adapter fails
+    startup instead of the first real request), and ``rollout_server_args``,
+    ``ServerArgs`` values filtered against this SGLang build before
+    ``server_args`` override them."""
 
     @modal.enter()
     def start(self):
         from modal_dojo.deploy_recipes.sglang_recipe._sglang_endpoint import (
             build_server_cmd,
+            merge_rollout_server_args,
             rewrite_chat_template_kwargs,
             start_server,
             wait_for_server_ready,
@@ -73,9 +79,24 @@ class SGLangEndpoint:
         spec = _serve_spec()
         model_path = spec["model_path"]
         port = spec["port"]
-        served_model_name = spec["served_model_name"]
+        served_model_name = spec.get("request_model") or spec["served_model_name"]
 
-        args = rewrite_chat_template_kwargs(spec["server_args"], model_path=model_path)
+        server_args = spec["server_args"]
+        if rollout_args := spec.get("rollout_server_args"):
+            import dataclasses
+
+            from sglang.srt.server_args import (  # pyright: ignore[reportMissingImports]  # sglang is installed only in serving images
+                ServerArgs,
+            )
+
+            server_args, dropped = merge_rollout_server_args(
+                server_args,
+                rollout_args,
+                {field.name for field in dataclasses.fields(ServerArgs)},
+            )
+            if dropped:
+                print(f"[modal-dojo] Not SGLang server arguments, skipped: {dropped}")
+        args = rewrite_chat_template_kwargs(server_args, model_path=model_path)
         cmd = build_server_cmd(
             model_path=model_path,
             port=port,

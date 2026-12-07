@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import posixpath
 import time
@@ -22,18 +23,27 @@ from modal_dojo.common.torch_dist_checkpoint import (
     parse_torch_dist_tracker,
 )
 from modal_dojo.deploy_recipes import SglangRecipe, VllmRecipe
+from modal_dojo.frameworks.miles.modal_helpers import beam_checkpoint
 from modal_dojo.remote import checkpoint_convert
 
 _CHECKPOINTS_MOUNT_FALLBACK = "/checkpoints"
 _CONVERT_COMPLETE_MARKER = checkpoint_convert.CONVERT_COMPLETE_MARKER
 _HF_CACHE_VOLUME_NAME = "huggingface-cache"
+# Miles native-LoRA saves write rank shards to ``iter_*/<this>``.
+_LORA_ADAPTER_DIR = "adapter"
 
 
 class CheckpointType(Enum):
-    """Whether a checkpoint is Hugging Face or Megatron weights."""
+    """Whether a checkpoint is Hugging Face weights, Megatron weights or a LoRA adapter."""
 
     hf = "hf"
     megatron = "megatron"
+    # A Miles native-LoRA adapter (``iter_*/adapter``). It is served on its base
+    # model; training cannot resume from it through ``resume_from_checkpoint``.
+    lora = "lora"
+    # A PEFT adapter directory (``adapter_config.json`` and
+    # ``adapter_model.safetensors``), served on its base model as is.
+    peft = "peft"
 
 
 @dataclass
@@ -41,9 +51,10 @@ class Checkpoint:
     """A complete training checkpoint discovered on a Modal Volume.
 
     Attributes:
-        checkpoint_type: Hugging Face or Megatron layout.
+        checkpoint_type: Hugging Face, Megatron or LoRA adapter layout.
         name: Volume directory basename, such as ``iter_0000050``.
-        path: Absolute path on the checkpoints volume mount.
+        path: Absolute path on the checkpoints volume mount. For a LoRA
+            checkpoint, the ``iter_*/adapter`` directory.
         timestamp: POSIX mtime of the checkpoint directory.
         training_run_id: Training run that wrote this checkpoint.
         app_name: Modal app name for the run.
@@ -67,6 +78,52 @@ class Checkpoint:
             self.path, self.checkpoints_mount_path or _CHECKPOINTS_MOUNT_FALLBACK
         )
 
+    @classmethod
+    def from_volume(
+        cls,
+        volume_name: str,
+        path: str,
+        *,
+        checkpoint_type: CheckpointType = CheckpointType.peft,
+        name: str = "",
+        training_run_id: str = "",
+    ) -> Checkpoint:
+        """A checkpoint at ``path`` on a Modal Volume that no run lists.
+
+        Use it for an adapter exported outside the Dojo's own layout, such as a
+        PEFT adapter written by another pipeline.
+
+        Args:
+            volume_name: Modal Volume that holds the checkpoint.
+            path: Directory relative to the volume root.
+            checkpoint_type: Layout of that directory. Defaults to a PEFT adapter.
+            name: Checkpoint name, and the adapter name requests use. Defaults
+                to the nearest ``iter_*`` directory in ``path``, else its basename.
+            training_run_id: Run that produced it, when known.
+        """
+        relative = path.strip("/")
+        if not relative:
+            raise DojoConfigError(
+                "Checkpoint path must name a directory on the volume."
+            )
+        absolute, _ = require_within_volume_mount(
+            posixpath.join(_CHECKPOINTS_MOUNT_FALLBACK, relative),
+            _CHECKPOINTS_MOUNT_FALLBACK,
+        )
+        parts = relative.split("/")
+        default_name = next(
+            (part for part in reversed(parts) if part.startswith("iter_")), parts[-1]
+        )
+        return cls(
+            checkpoint_type=checkpoint_type,
+            name=name or default_name,
+            path=absolute,
+            timestamp=0.0,
+            training_run_id=training_run_id,
+            checkpoints_volume_name=volume_name,
+            checkpoints_mount_path=_CHECKPOINTS_MOUNT_FALLBACK,
+        )
+
 
 def require_within_volume_mount(path: str, mount_path: str) -> tuple[str, str]:
     normalized_path = posixpath.normpath(path)
@@ -84,6 +141,23 @@ def volume_relative_path(path: str, mount_path: str) -> str:
     normalized_path, normalized_mount = require_within_volume_mount(path, mount_path)
     relative_path = posixpath.relpath(normalized_path, normalized_mount)
     return "" if relative_path == "." else relative_path
+
+
+def _is_complete_lora_adapter(
+    volume: Volume,
+    iter_rel: str,
+    children: set[str],
+    sizes_on_disk: dict[str, int],
+) -> bool:
+    """Whether ``iter_rel`` holds an adapter whose completion marker matches the volume."""
+    if beam_checkpoint.MARKER not in children or _LORA_ADAPTER_DIR not in children:
+        return False
+    try:
+        raw = b"".join(volume.read_file(f"{iter_rel}/{beam_checkpoint.MARKER}"))
+        manifest = json.loads(raw)
+    except (FileNotFoundError, NotFoundError, ValueError):
+        return False
+    return beam_checkpoint.adapter_files_complete(manifest, sizes_on_disk)
 
 
 def _list_checkpoints(
@@ -124,12 +198,18 @@ def _list_checkpoints(
     prefix = f"{rel}/" if rel else ""
     top_level = []
     child_names: dict[str, set[str]] = {}
+    # File sizes by path under each top-level directory, for LoRA completion checks.
+    file_sizes: dict[str, dict[str, int]] = {}
     for entry in entries:
         parts = entry.path.removeprefix(prefix).split("/")
         if len(parts) == 1:
             top_level.append(entry)
         elif len(parts) == 2:
             child_names.setdefault(parts[0], set()).add(parts[1])
+        if len(parts) > 1 and not _is_dir_entry(entry):
+            file_sizes.setdefault(parts[0], {})["/".join(parts[1:])] = int(
+                getattr(entry, "size", 0) or 0
+            )
 
     tracker_rel = f"{rel}/{TORCH_DIST_TRACKER_NAME}" if rel else TORCH_DIST_TRACKER_NAME
     try:
@@ -150,14 +230,24 @@ def _list_checkpoints(
             tracker_iteration is None
             or iteration is None
             or iteration > tracker_iteration
-            or not is_complete_torch_dist_checkpoint(child_names.get(name, set()))
         ):
+            continue
+        children = child_names.get(name, set())
+        if is_complete_torch_dist_checkpoint(children):
+            checkpoint_type = CheckpointType.megatron
+            path = posixpath.join(checkpoint_dir, name)
+        elif _is_complete_lora_adapter(
+            volume, f"{prefix}{name}", children, file_sizes.get(name, {})
+        ):
+            checkpoint_type = CheckpointType.lora
+            path = posixpath.join(checkpoint_dir, name, _LORA_ADAPTER_DIR)
+        else:
             continue
         checkpoints.append(
             Checkpoint(
-                checkpoint_type=CheckpointType.megatron,
+                checkpoint_type=checkpoint_type,
                 name=name,
-                path=posixpath.join(checkpoint_dir, name),
+                path=path,
                 timestamp=float(getattr(entry, "mtime", 0.0)),
                 training_run_id=training_run_id,
                 app_name=app_name,
@@ -202,6 +292,12 @@ def convert_megatron_checkpoint_to_hf(
     """Convert a Megatron checkpoint to Hugging Face format."""
     if checkpoint.checkpoint_type == CheckpointType.hf:
         return checkpoint
+    if checkpoint.checkpoint_type in (CheckpointType.lora, CheckpointType.peft):
+        # Endpoint.launch reaches here too: Modal Endpoints load full weights only.
+        raise DojoConfigError(
+            "A LoRA checkpoint is an adapter, not full weights. Serve it on its "
+            "base model with CustomDeployment.launch(model, checkpoint)."
+        )
 
     if recipe is None:
         recipe = SglangRecipe()
@@ -293,9 +389,27 @@ def convert_native_lora_checkpoint_to_peft(
     checkpoints_volume_name: str,
     checkpoints_mount_path: str = _CHECKPOINTS_MOUNT_FALLBACK,
 ) -> str:
-    """Convert a Miles native-LoRA ``iter_*/adapter`` directory to a PEFT adapter at ``<adapter_path>_hf``."""
+    """Convert a Miles native-LoRA ``iter_*/adapter`` directory to a PEFT adapter at ``<adapter_path>_hf``.
+
+    A finished conversion is reused: the converter writes a completion marker
+    last, and a later call that finds it returns without converting again.
+    """
     adapter_path = adapter_path.rstrip("/")
-    volume_relative_path(adapter_path, checkpoints_mount_path)
+    output_path = f"{adapter_path}_hf"
+    marker_rel = (
+        f"{volume_relative_path(output_path, checkpoints_mount_path)}/"
+        f"{_CONVERT_COMPLETE_MARKER}"
+    )
+    checkpoints_volume = Volume.from_name(
+        checkpoints_volume_name, create_if_missing=False
+    )
+    try:
+        b"".join(checkpoints_volume.read_file(marker_rel))
+    except (FileNotFoundError, NotFoundError):
+        pass
+    else:
+        return output_path
+
     model_ref = model.model_name or model.model_path
     if not model_ref:
         raise DojoConfigError(
@@ -303,9 +417,6 @@ def convert_native_lora_checkpoint_to_peft(
         )
 
     hf_cache_volume = Volume.from_name(_HF_CACHE_VOLUME_NAME, create_if_missing=True)
-    checkpoints_volume = Volume.from_name(
-        checkpoints_volume_name, create_if_missing=False
-    )
     import importlib.util
 
     from modal_dojo.common import hf_secrets
@@ -341,7 +452,7 @@ def convert_native_lora_checkpoint_to_peft(
         with conversion_app.run():
             return convert_native_lora_to_peft.remote(
                 input_dir=adapter_path,
-                output_dir=f"{adapter_path}_hf",
+                output_dir=output_path,
                 model_ref=model_ref,
                 revision=model.revision,
                 checkpoints_volume_name=checkpoints_volume_name,

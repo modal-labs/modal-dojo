@@ -18,6 +18,7 @@ from modal_dojo.common import (
 )
 from modal_dojo.common.checkpoint import Checkpoint
 from modal_dojo.common.dataset import DatasetConfig, HarborDataset, _SftDataset
+from modal_dojo.common.run_image import remember_run_image
 from modal_dojo.common.framework import (
     Framework,
     mount_tools_dir,
@@ -404,6 +405,8 @@ def build_miles_app(
         metrics=miles.metrics,
     )
     app = App(app_name, tags=tags)
+    # The rollout engines run in this image; serving a checkpoint reuses it.
+    remember_run_image(app, image)
     gpu_spec = f"{miles.gpu_type}:{miles.gpu_allocation.gpus_per_node}"
     download_timeout = miles.download_timeout_seconds or 4 * 60 * 60
     dataset_timeout = 4 * 60 * 60
@@ -437,6 +440,8 @@ def build_miles_app(
         download_phase=MilesStatus.DOWNLOAD_MODEL.value,
         download=download_inputs,
         download_timeout=download_timeout,
+        download_cpu=miles.download_cpu,
+        download_memory=miles.download_memory,
         prepare_dataset=lambda: write_datasets(
             dataset, eval_dataset, dataset_path, eval_dataset_path
         ),
@@ -471,6 +476,11 @@ def build_miles_app(
             framework_status_url,
             framework_status_token,
         )
+
+        if getattr(miles, "train_backend", "megatron") == "torchtitan":
+            print("TorchTitan loads HF weights directly; no torch_dist conversion.")
+            flush_status_reporter(timeout_seconds=2.0)
+            return None
 
         if getattr(miles, "megatron_to_hf_mode", None) == "bridge":
             print("Bridge mode - no conversion needed.")

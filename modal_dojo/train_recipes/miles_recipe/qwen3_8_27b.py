@@ -19,11 +19,6 @@ class Qwen3_8_27B_Miles_LoRA_Recipe(MilesRecipe):
     """
 
     model_config_class: ClassVar[type[ModelConfig]] = Qwen3_8_27B
-    docker_image: str = (
-        "modalresearch/miles:dojo-dev-202610140350@sha256:"
-        "97438bed2a81d8e114f4e218331e9bfce8a8cb6e0d8eb21361261d8cf888903c"
-    )
-    miles_git_ref: str | None = "d33406f1139f1fa66305b17b9e91dfa110e3c4ce"
     miles_model_name: str = "qwen3.5-27B"
 
     gpu_type: str = "H200"

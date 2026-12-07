@@ -7,7 +7,7 @@ from typing import Any, ClassVar, Literal
 from pydantic import ConfigDict, model_validator
 from pydantic.dataclasses import dataclass
 
-from modal_dojo.common.patches import _MEGATRON_PATCHES, encode_patch
+from modal_dojo.common.patches import encode_patch
 from modal_dojo.train_recipes.base import MicroBatchSize
 from modal_dojo.train_recipes.miles_recipe.recipe import MilesRecipe
 
@@ -39,19 +39,10 @@ _SHARED_PATCHES = (
 )
 
 
-def _encode_patches(*names: str) -> list[str]:
-    return [
-        f"echo {encode_patch(name, _PATCH_DIR)} | base64 -d | python3" for name in names
-    ]
-
-
 def _image_patches() -> list[str]:
-    # Only this image's Megatron predates NVIDIA/Megatron-LM#3633, so it alone still
-    # forks out of the Ray actor on torch_dist save. Newer Miles images skip it.
-    nofork = encode_patch("patch_dist_ckpt_nofork", _MEGATRON_PATCHES)
     return [
-        f"echo {nofork} | base64 -d | python3",
-        *_encode_patches(*_SHARED_PATCHES),
+        f"echo {encode_patch(name, _PATCH_DIR)} | base64 -d | python3"
+        for name in _SHARED_PATCHES
     ]
 
 
@@ -61,14 +52,10 @@ class _InklingSmallRecipe(MilesRecipe):
 
     modality: Literal["text", "vision"] = "text"
 
-    docker_image: str = (
-        "modalresearch/miles:dojo-dev-202608041247-1@sha256:"
-        "feff3d2eb432de7bd513b4d0df52f70d0b00e5429ba5610a4176d73f286a0c92"
-    )
     image_run_commands: list[str] = field(default_factory=_image_patches)
     memory: tuple[int, int] = (1024, int(2 * 1024 * 1024))
 
-    miles_model_script: str = "scripts/models/inkling-small.sh"
+    miles_model_name: str = "inkling-small"
     model_name: str = "inkling"
 
     environment: dict[str, str] = field(
@@ -134,7 +121,7 @@ class _InklingSmallRecipe(MilesRecipe):
             eval_dataset_path=eval_dataset_path,
             model=model,
         )
-        # inkling-small.sh pins the *text* provider. Both providers are the same
+        # The upstream model preset pins the *text* provider. Both providers are the same
         # function; the multimodal one just passes mm_towers=True, which calls
         # wire_mm_towers() to build the vision/audio towers and load them straight
         # from --hf-checkpoint (they never live in the torch_dist checkpoint, so no
