@@ -34,6 +34,7 @@ class Inkling_2_Mini_64k_Recipe(MilesRecipe):
     """Full-parameter GRPO, 65,536-token episodes, 1 node × 8 B300 GPUs."""
 
     model_config_class: ClassVar[type[ModelConfig]] = Inkling_2_Mini
+    _TRAINER_SHARES_EXPANDABLE_SEGMENTS: ClassVar[bool] = True
     _SKIP_FIELDS: ClassVar[frozenset[str]] = MilesRecipe._SKIP_FIELDS | {
         "attention_dropout",
         "hidden_dropout",
@@ -142,3 +143,26 @@ class Inkling_2_Mini_64k_Recipe(MilesRecipe):
             prepare_bf16(
                 Inkling_2_Mini.model_name, Inkling_2_Mini.revision, self.hf_checkpoint
             )
+
+
+@dataclass(config=ConfigDict(extra="forbid", arbitrary_types_allowed=True))
+class Inkling_2_Mini_256k_Recipe(Inkling_2_Mini_64k_Recipe):
+    """Full-parameter GRPO, 262,144-token episodes, 1 node × 8 B300 GPUs."""
+
+    n_samples_per_prompt: int = 4
+    global_batch_size: int = 32
+    train_env_vars: dict | str | None = field(
+        default_factory=lambda: {
+            "PYTORCH_ALLOC_CONF": "expandable_segments:True",
+            "INKLING2_ATTENTION_BUCKET": "32768",
+            "INKLING2_RESIDUAL_CHUNK": "8192",
+        }
+    )
+    sglang_max_running_requests: int | None = 4
+    sglang_server_concurrency: int | None = 4
+    max_tokens_per_gpu: MicroBatchSize = 262144
+    max_seq_len: int = 262144
+    seq_length: int = 262144
+    sglang_context_length: int = 262144
+    rollout_max_response_len: int = 245760
+    eval_max_response_len: int = 245760
