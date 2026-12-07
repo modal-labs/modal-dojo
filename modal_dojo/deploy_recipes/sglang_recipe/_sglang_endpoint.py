@@ -15,7 +15,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Mapping
+from typing import Any, Collection, Mapping
 
 # Operational flags that always apply, independent of the recipe.
 DEFAULT_OPERATIONAL_ARGS: dict[str, str] = {
@@ -26,13 +26,49 @@ DEFAULT_OPERATIONAL_ARGS: dict[str, str] = {
 }
 
 
+def rollout_server_flags(
+    rollout_args: Mapping[str, Any], accepted: Collection[str]
+) -> dict[str, str | list[str]]:
+    """Launch flags for the ``ServerArgs`` values whose field names are ``accepted``.
+
+    A training run's rollout settings include trainer-only names; the caller
+    passes the running SGLang's ``ServerArgs`` field names so those drop out.
+    ``True`` becomes a bare flag, ``False`` and ``None`` are omitted, lists
+    become one argument per item, and dicts become JSON.
+    """
+    flags: dict[str, str | list[str]] = {}
+    for name, value in rollout_args.items():
+        if name not in accepted or value is None or value is False:
+            continue
+        flag = "--" + name.replace("_", "-")
+        if value is True:
+            flags[flag] = ""
+        elif isinstance(value, (list, tuple)):
+            flags[flag] = [str(item) for item in value]
+        elif isinstance(value, dict):
+            flags[flag] = json.dumps(value)
+        else:
+            flags[flag] = str(value)
+    return flags
+
+
+def merge_rollout_server_args(
+    server_args: Mapping[str, str | list[str]],
+    rollout_args: Mapping[str, Any],
+    accepted: Collection[str],
+) -> tuple[dict[str, str | list[str]], list[str]]:
+    """``server_args`` over the accepted rollout settings, and the names dropped."""
+    merged = {**rollout_server_flags(rollout_args, accepted), **server_args}
+    return merged, sorted(set(rollout_args) - set(accepted))
+
+
 def build_server_cmd(
     *,
     model_path: str,
     port: int = 8000,
     tp: int | None = None,
     dp: int | None = None,
-    extra_server_args: dict[str, str] | None = None,
+    extra_server_args: Mapping[str, str | list[str]] | None = None,
 ) -> list[str]:
     """Build the ``sglang.launch_server`` argv."""
     cmd = [
@@ -55,16 +91,18 @@ def build_server_cmd(
     for key, value in merged.items():
         if value == "":
             cmd.append(key)
+        elif isinstance(value, list):
+            cmd.extend([key, *value])
         else:
             cmd.extend([key, value])
     return cmd
 
 
 def rewrite_chat_template_kwargs(
-    extra_server_args: dict[str, str] | None,
+    extra_server_args: Mapping[str, Any] | None,
     *,
     model_path: str,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """Convert ``--chat-template-kwargs`` to ``--chat-template``.
 
     SGLang doesn't expose ``--chat-template-kwargs`` as a CLI flag

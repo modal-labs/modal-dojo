@@ -22,7 +22,7 @@ def _image_commands() -> list[str]:
     return [
         f"echo {encode_patch(name, _PATCH_DIR)} | base64 -d | python3"
         for name in (
-            "patch_glm_5_3_flash_lora_checkpoint",
+            "patch_miles_adapter_volume",
             # Initial serving-weight offload can exceed Miles' 120s tick limit.
             # Cancellation leaves the engine offloaded before a health retry.
             "patch_cell_tick_timeout",
@@ -42,12 +42,6 @@ class GLM_5_3_Flash_LoRA_Recipe(MilesRecipe):
     """
 
     model_config_class: ClassVar[type[ModelConfig]] = GLM_5_3_Flash_LoRA
-    docker_image: str = (
-        "modalresearch/miles:dojo-dev-202610180955@sha256:"
-        "4f64debc50ac1977d30caf44d9c1d76a494e3a6b46830bfd7f5d801934e019b9"
-    )
-    miles_git_ref: str | None = "24bd5fb7166a185f309399e52f43b100e4369203"
-    sglang_git_ref: str | None = "3a938213c1b349e1a8df0b5fdc57ef36a41c743b"
     image_run_commands: list[str] = field(default_factory=_image_commands)
     miles_model_name: str = "glm5.3-flash"
     model_name: str = "glm5_next"

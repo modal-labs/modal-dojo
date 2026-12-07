@@ -18,6 +18,7 @@ from modal_dojo.common import (
 )
 from modal_dojo.common.checkpoint import Checkpoint
 from modal_dojo.common.dataset import DatasetConfig, HarborDataset, _SftDataset
+from modal_dojo.common.run_image import remember_run_image
 from modal_dojo.common.framework import (
     Framework,
     mount_tools_dir,
@@ -404,6 +405,8 @@ def build_miles_app(
         metrics=miles.metrics,
     )
     app = App(app_name, tags=tags)
+    # The rollout engines run in this image; serving a checkpoint reuses it.
+    remember_run_image(app, image)
     gpu_spec = f"{miles.gpu_type}:{miles.gpu_allocation.gpus_per_node}"
     download_timeout = miles.download_timeout_seconds or 4 * 60 * 60
     dataset_timeout = 4 * 60 * 60

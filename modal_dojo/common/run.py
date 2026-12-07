@@ -129,6 +129,8 @@ class TrainingRun(BaseModel):
         metadata: Extra keys such as sweep ``group_id``.
         function_call_id: Modal FunctionCall id used to wait on the spawned run.
         app_name: Modal app name used as the default checkpoint volume prefix.
+        image_id: Modal image the run's containers used, when the launcher
+            records it (Miles). ``SglangRecipe.from_training_run`` serves on it.
         source_model: Model used for training.
         metrics: Final scalar metrics written at the end of the run.
     """
@@ -166,6 +168,7 @@ class TrainingRun(BaseModel):
     # is actually spawned by ``TrainConfig.launch()``.
     function_call_id: str = ""
     app_name: str = ""
+    image_id: str = ""
     source_model: Any = None
     metrics: dict[str, Any] = Field(default_factory=dict)
 
@@ -245,10 +248,11 @@ class TrainingRun(BaseModel):
             return True, exc
 
     def checkpoints(self) -> list["Checkpoint"]:
-        """Snapshot of committed megatron ``iter_*`` directories.
+        """Snapshot of committed ``iter_*`` checkpoints, oldest first.
 
-        Miles LoRA adapters are not listed. Serving needs
-        ``convert_megatron_checkpoint_to_hf``.
+        Megatron checkpoints have ``CheckpointType.megatron``. Miles native-LoRA
+        adapters whose completion marker matches the volume have
+        ``CheckpointType.lora``. ``CustomDeployment.launch`` serves either.
         """
         from modal_dojo.common.checkpoint import _list_checkpoints
 
@@ -292,7 +296,13 @@ class TrainingRun(BaseModel):
 
     @property
     def model(self) -> "ModelConfig":
-        """Build a ``ModelConfig`` whose path targets the latest megatron checkpoint."""
+        """Build a ``ModelConfig`` whose path targets the latest megatron checkpoint.
+
+        For a LoRA run this is the base model: pass it with the adapter
+        checkpoint to ``CustomDeployment.launch``.
+        """
+        from modal_dojo.common.checkpoint import CheckpointType
+
         self._reload()
         if self.framework is Framework.SPINDLE:
             # TODO(helena): Export the LoRA adapter and merge with tinker_cookbook.weights.build_hf_model.
@@ -309,6 +319,8 @@ class TrainingRun(BaseModel):
         else:
             raise ValueError("source_model is not a ModelConfig or dict.")
         checkpoint = self.latest_checkpoint()
+        if checkpoint is not None and checkpoint.checkpoint_type is CheckpointType.lora:
+            return model
         if checkpoint is not None:
             model.model_path = checkpoint.path
         elif self.checkpoint_dir:

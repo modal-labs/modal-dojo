@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import threading
 
@@ -10,9 +11,11 @@ from modal.experimental import list_deployed_apps
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from modal_dojo.common.checkpoint import (
+    _CHECKPOINTS_MOUNT_FALLBACK,
     Checkpoint,
     CheckpointType,
     convert_megatron_checkpoint_to_hf,
+    convert_native_lora_checkpoint_to_peft,
 )
 from modal_dojo.common.errors import DojoConfigError
 from modal_dojo.common.openai_messages import _messages_to_openai
@@ -150,6 +153,8 @@ class CustomDeployment(BaseModel):
         recipe: Serving recipe.
         app_name: Modal app name.
         served_model_name: Model name exposed to clients.
+        adapter_name: LoRA adapter applied to requests from ``chat`` and
+            ``generate``, or empty when the deployment serves full weights.
         unauthenticated: Whether the endpoint accepts unauthenticated requests.
         modal_app_id: Modal app ID.
         modal_app_url: Dashboard URL.
@@ -163,11 +168,24 @@ class CustomDeployment(BaseModel):
     recipe: VllmRecipe | SglangRecipe | None = None
     app_name: str
     served_model_name: str
+    adapter_name: str = ""
     unauthenticated: bool = True
 
     modal_app_id: str = ""
     modal_app_url: str = ""
     url: str
+
+    @property
+    def request_model(self) -> str:
+        """The ``model`` value for OpenAI-compatible requests.
+
+        With a LoRA adapter this is ``<served_model_name>:<adapter_name>``, which
+        SGLang resolves to the adapter. Send ``served_model_name`` alone for the
+        base model on the same server.
+        """
+        if self.adapter_name:
+            return f"{self.served_model_name}:{self.adapter_name}"
+        return self.served_model_name
 
     @model_validator(mode="before")
     @classmethod
@@ -205,7 +223,11 @@ class CustomDeployment(BaseModel):
             model:
                 Model configuration or Hugging Face model name.
             checkpoint:
-                Training checkpoint to convert and serve.
+                Training checkpoint to convert and serve. A LoRA checkpoint is
+                converted to a PEFT adapter once, and a PEFT checkpoint is used
+                as is; either is served on ``model``, the base it was trained
+                on, by SGLang. Use ``SglangRecipe.from_training_run`` so the
+                server runs the SGLang build the adapter was trained against.
             recipe:
                 SGLang or vLLM serving recipe.
             app_name:
@@ -233,7 +255,38 @@ class CustomDeployment(BaseModel):
                 recipe=recipe,
             )
 
-        if checkpoint is not None and checkpoint.path:
+        adapter_name = ""
+        adapter_path: str | None = None
+        if checkpoint is not None and checkpoint.checkpoint_type in (
+            CheckpointType.lora,
+            CheckpointType.peft,
+        ):
+            adapter_name = checkpoint.name
+            if not isinstance(recipe, SglangRecipe):
+                raise DojoConfigError(
+                    "LoRA checkpoints are served by SGLang; pass an SglangRecipe."
+                )
+            if not checkpoint.checkpoints_volume_name:
+                raise DojoConfigError(
+                    "Cannot serve a LoRA checkpoint without checkpoints volume metadata."
+                )
+            if not adapter_name or any(c in adapter_name for c in ":= \t"):
+                # SGLang reads "<name>=<path>" and requests "<model>:<name>".
+                raise DojoConfigError(
+                    f"LoRA adapter name {adapter_name!r} must be non-empty without "
+                    "':', '=' or whitespace; pass Checkpoint.from_volume(name=...)."
+                )
+            if checkpoint.checkpoint_type == CheckpointType.peft:
+                adapter_path = checkpoint.path
+            else:
+                adapter_path = convert_native_lora_checkpoint_to_peft(
+                    checkpoint.path,
+                    model,
+                    checkpoint.checkpoints_volume_name,
+                    checkpoint.checkpoints_mount_path or _CHECKPOINTS_MOUNT_FALLBACK,
+                )
+
+        if adapter_path is None and checkpoint is not None and checkpoint.path:
             model_path = checkpoint.path
         else:
             model_path = model.model_path or model.model_name
@@ -248,6 +301,11 @@ class CustomDeployment(BaseModel):
         default_slug = (
             default_name_src.rstrip("/").split("/")[-1].replace("_", "-").lower()
         )
+        if app_name is None and adapter_path is not None:
+            # One app per adapter, so serving a checkpoint never replaces the base
+            # model's deployment or another checkpoint's.
+            digest = hashlib.sha256(adapter_path.encode()).hexdigest()[:8]
+            app_name = f"{default_slug}-{digest}-serve"
         app_name = app_name or f"{default_slug}-serve"
         served_model_name = served_model_name or default_slug
         deployment_id = create_hash(
@@ -282,6 +340,7 @@ class CustomDeployment(BaseModel):
                 checkpoints_volume=checkpoints_volume,
                 checkpoints_mount_path=checkpoints_mount_path,
                 unauthenticated=unauthenticated,
+                lora_adapter=(adapter_name, adapter_path) if adapter_path else None,
             )
         elif isinstance(recipe, VllmRecipe):
             from modal_dojo.deploy_recipes.vllm_recipe.serve_vllm import (
@@ -332,12 +391,19 @@ class CustomDeployment(BaseModel):
             recipe=recipe,
             app_name=app_name,
             served_model_name=served_model_name,
+            adapter_name=adapter_name,
             unauthenticated=unauthenticated,
             modal_app_id=modal_app_id,
             modal_app_url=modal_app_dashboard_url(modal_app_id),
             url=url,
         )
         return deployment
+
+    def stop(self) -> None:
+        """Stop the deployed app and its containers (best effort; warns on failure)."""
+        from modal_dojo.common.modal_lifecycle import stop_app
+
+        stop_app(self.modal_app_id)
 
     # TODO(atoniolo76): A future PR should update all existing tutorials to
     # use this new function while getting rid of the old generate.
@@ -368,7 +434,7 @@ class CustomDeployment(BaseModel):
         import requests
 
         body = {
-            "model": self.served_model_name,
+            "model": self.request_model,
             "messages": _messages_to_openai(messages),
             **extra,
         }
