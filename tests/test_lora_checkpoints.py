@@ -492,10 +492,17 @@ def test_run_image_id_is_the_built_image() -> None:
 
 
 @pytest.mark.parametrize("record_type", ["dataclass", "struct"])
-def test_sglang_start_filters_rollout_args_and_warms_adapter(monkeypatch, record_type):
+@pytest.mark.parametrize("dp", [None, 1])
+def test_sglang_start_filters_rollout_args_and_warms_adapter(
+    monkeypatch, record_type, dp
+):
     from modal_dojo.deploy_recipes.sglang_recipe import _sglang_endpoint as endpoint
 
-    fields = [("context_length", int, 32768), ("lora_backend", str, "triton")]
+    fields = [
+        ("context_length", int, 32768),
+        ("lora_backend", str, "triton"),
+        ("attn_dp_size", int, 1),
+    ]
     server_args = ModuleType("sglang.srt.server_args")
     server_args.ServerArgs = (
         make_dataclass("ServerArgs", fields)
@@ -503,6 +510,11 @@ def test_sglang_start_filters_rollout_args_and_warms_adapter(monkeypatch, record
         else msgspec.defstruct("ServerArgs", fields, dict=True)
     )
     monkeypatch.setitem(sys.modules, "sglang.srt.server_args", server_args)
+    run = _trained_run()
+    run.config["recipe"].update(
+        sglang_attn_dp_size=8, sglang_router_policy="round_robin"
+    )
+    recipe = SglangRecipe.from_training_run(run, tp=4, dp=dp, context_length=65536)
     monkeypatch.setenv(
         serving.SERVE_SPEC_ENV,
         json.dumps(
@@ -511,15 +523,11 @@ def test_sglang_start_filters_rollout_args_and_warms_adapter(monkeypatch, record
                 "served_model_name": "base",
                 "request_model": "base:adapter",
                 "port": 8000,
-                "tp": 8,
-                "dp": None,
+                "tp": recipe.tp,
+                "dp": recipe.dp,
                 "startup_timeout": 1200,
-                "server_args": {"--context-length": "65536"},
-                "rollout_server_args": {
-                    "context_length": 32768,
-                    "lora_backend": "triton",
-                    "router_policy": "round_robin",
-                },
+                "server_args": recipe.server_args(served_model_name="base"),
+                "rollout_server_args": recipe.rollout_server_args,
             }
         ),
     )
@@ -532,6 +540,9 @@ def test_sglang_start_filters_rollout_args_and_warms_adapter(monkeypatch, record
         serving.SGLangEndpoint.__dict__["start"]._get_raw_f()(server)
 
     cmd = start.call_args.args[0]
+    assert cmd.count("--attn-dp-size") == 1
+    assert cmd[cmd.index("--attn-dp-size") + 1] == str(8 if dp is None else dp)
+    assert recipe.rollout_server_args["attn_dp_size"] == 8
     assert cmd[cmd.index("--context-length") + 1] == "65536"
     assert cmd[cmd.index("--lora-backend") + 1] == "triton"
     assert "--router-policy" not in cmd

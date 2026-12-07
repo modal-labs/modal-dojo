@@ -93,6 +93,10 @@ class SGLangEndpoint:
             accepted = getattr(ServerArgs, "__struct_fields__", None)
             if accepted is None:
                 accepted = {field.name for field in dataclasses.fields(ServerArgs)}
+            if spec["dp"] is not None:
+                # build_server_cmd emits the explicit DP setting separately.
+                rollout_args = rollout_args.copy()
+                rollout_args.pop("attn_dp_size", None)
             server_args, dropped = merge_rollout_server_args(
                 server_args,
                 rollout_args,
