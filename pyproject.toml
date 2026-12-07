@@ -76,6 +76,7 @@ dev = [
     "ipykernel~=7.4.0",
     "uv~=0.13.5",
     "pyyaml~=6.0.3",
+    "msgspec>=0.23.0",
 ]
 docs = [
     "mkdocs-gen-files~=0.6.1",

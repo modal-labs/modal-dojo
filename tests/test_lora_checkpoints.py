@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, make_dataclass
+from types import ModuleType
 from unittest.mock import MagicMock, patch
 
 import modal
+import msgspec
 import pytest
 
 from modal_dojo import CustomDeployment
@@ -442,6 +445,8 @@ def test_rollout_settings_this_sglang_accepts_become_flags() -> None:
 
 def test_sglang_app_serves_on_a_modal_image_id() -> None:
     captured: dict = {}
+    run = _trained_run()
+    run.config["recipe"]["environment"] = {"SGLANG_DSV4_FP4_DEQUANT": "1"}
 
     class FakeApp:
         def __init__(self, *_args, **_kwargs):
@@ -458,7 +463,7 @@ def test_sglang_app_serves_on_a_modal_image_id() -> None:
         patch("modal_dojo.common.hf_secrets", return_value=[]),
     ):
         build_sglang_serve_app(
-            recipe=SglangRecipe.from_training_run(_trained_run()),
+            recipe=SglangRecipe.from_training_run(run),
             app_name="base-serve",
             model_path="/hf/base",
             served_model_name="base",
@@ -466,6 +471,10 @@ def test_sglang_app_serves_on_a_modal_image_id() -> None:
 
     image.from_id.assert_called_once_with("im-rollout")
     image.from_registry.assert_not_called()
+    image_env = image.from_id.return_value.entrypoint.return_value.run_commands.return_value.env.call_args.args[
+        0
+    ]
+    assert image_env["SGLANG_DSV4_FP4_DEQUANT"] == "1"
     spec = json.loads(captured["env"][serving.SERVE_SPEC_ENV])
     assert spec["rollout_server_args"]["lora_backend"] == "triton"
 
@@ -480,3 +489,126 @@ def test_run_image_id_is_the_built_image() -> None:
     remember_run_image(app, unbuilt)
     assert run_image_id(app) == ""
     assert run_image_id(object.__new__(modal.App)) == ""
+
+
+@pytest.mark.parametrize("record_type", ["dataclass", "struct"])
+def test_sglang_start_filters_rollout_args_and_warms_adapter(monkeypatch, record_type):
+    from modal_dojo.deploy_recipes.sglang_recipe import _sglang_endpoint as endpoint
+
+    fields = [("context_length", int, 32768), ("lora_backend", str, "triton")]
+    server_args = ModuleType("sglang.srt.server_args")
+    server_args.ServerArgs = (
+        make_dataclass("ServerArgs", fields)
+        if record_type == "dataclass"
+        else msgspec.defstruct("ServerArgs", fields, dict=True)
+    )
+    monkeypatch.setitem(sys.modules, "sglang.srt.server_args", server_args)
+    monkeypatch.setenv(
+        serving.SERVE_SPEC_ENV,
+        json.dumps(
+            {
+                "model_path": "org/base",
+                "served_model_name": "base",
+                "request_model": "base:adapter",
+                "port": 8000,
+                "tp": 8,
+                "dp": None,
+                "startup_timeout": 1200,
+                "server_args": {"--context-length": "65536"},
+                "rollout_server_args": {
+                    "context_length": 32768,
+                    "lora_backend": "triton",
+                    "router_policy": "round_robin",
+                },
+            }
+        ),
+    )
+    with (
+        patch.object(endpoint, "start_server") as start,
+        patch.object(endpoint, "wait_for_server_ready") as ready,
+        patch.object(endpoint, "warmup_chat_completions") as warmup,
+    ):
+        server = serving.SGLangEndpoint()
+        serving.SGLangEndpoint.__dict__["start"]._get_raw_f()(server)
+
+    cmd = start.call_args.args[0]
+    assert cmd[cmd.index("--context-length") + 1] == "65536"
+    assert cmd[cmd.index("--lora-backend") + 1] == "triton"
+    assert "--router-policy" not in cmd
+    ready.assert_called_once_with(start.return_value, port=8000, timeout=1200.0)
+    assert warmup.call_args.kwargs["payload"]["model"] == "base:adapter"
+
+
+def test_training_environment_survives_run_serialization(fake_volume):
+    from modal_dojo import TrainConfig
+    from modal_dojo.common.dataset import HuggingFaceDataset
+    from modal_dojo.common.launcher_utils import REDACTED
+    from modal_dojo.common.models.deepseek_v41_flash import DeepSeek_V4_1_Flash_LoRA
+    from modal_dojo.train_recipes.miles_recipe.deepseek_v41_flash_lora import (
+        DeepSeek_V4_1_Flash_LoRA_Recipe,
+    )
+
+    training_recipe = DeepSeek_V4_1_Flash_LoRA_Recipe()
+    training_recipe.environment["HF_TOKEN"] = "test-secret"
+    config = TrainConfig(
+        model=DeepSeek_V4_1_Flash_LoRA(),
+        dataset=HuggingFaceDataset(
+            hf_repo="test/dataset",
+            input_column="prompt",
+            input_format="text",
+        ),
+        recipe=training_recipe,
+    )
+    run = TrainingRun(
+        training_run_id="env-roundtrip",
+        framework=Framework.MILES,
+        image_id="im-rollout",
+        config=config._build_config_summary("env-roundtrip"),
+    )
+    run.save()
+    restored = TrainingRun.from_id(run.training_run_id)
+    assert restored.config["recipe"]["environment"]["HF_TOKEN"] == REDACTED
+    assert "test-secret" not in restored.model_dump_json()
+
+    recipe = SglangRecipe.from_training_run(restored)
+    assert recipe.env_vars["SGLANG_DSV4_FP4_DEQUANT"] == "1"
+    assert recipe.env_vars["CUDA_MODULE_LOADING"] == "EAGER"
+    assert "HF_TOKEN" not in recipe.env_vars
+
+    overridden = SglangRecipe.from_training_run(
+        restored,
+        env_vars={"CUDA_MODULE_LOADING": "LAZY", "CUSTOM_ENV": "yes"},
+    )
+    assert overridden.env_vars["SGLANG_DSV4_FP4_DEQUANT"] == "1"
+    assert overridden.env_vars["CUDA_MODULE_LOADING"] == "LAZY"
+    assert overridden.env_vars["CUSTOM_ENV"] == "yes"
+    assert restored.config["recipe"]["environment"]["CUDA_MODULE_LOADING"] == "EAGER"
+
+
+def test_older_runs_can_supply_serving_environment():
+    run = _trained_run()
+    assert SglangRecipe.from_training_run(run).env_vars == {}
+    assert SglangRecipe.from_training_run(
+        run, env_vars={"SGLANG_DSV4_FP4_DEQUANT": "1"}
+    ).env_vars == {
+        "SGLANG_DSV4_FP4_DEQUANT": "1",
+    }
+
+
+def test_adapter_app_names_distinguish_volumes_and_are_stable():
+    first, _ = _launch_lora(
+        checkpoint=Checkpoint.from_volume("volume-a", "export/adapter")
+    )
+    second, _ = _launch_lora(
+        checkpoint=Checkpoint.from_volume("volume-b", "export/adapter")
+    )
+    repeated, _ = _launch_lora(
+        checkpoint=Checkpoint.from_volume("volume-a", "export/adapter")
+    )
+    another, _ = _launch_lora(
+        checkpoint=Checkpoint.from_volume("volume-a", "other/adapter")
+    )
+
+    assert first.app_name != second.app_name
+    assert first.app_name == repeated.app_name
+    assert first.app_name != another.app_name

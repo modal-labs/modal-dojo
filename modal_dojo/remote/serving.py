@@ -89,10 +89,14 @@ class SGLangEndpoint:
                 ServerArgs,
             )
 
+            # Recent SGLang builds use msgspec.Struct; older ones use dataclasses.
+            accepted = getattr(ServerArgs, "__struct_fields__", None)
+            if accepted is None:
+                accepted = {field.name for field in dataclasses.fields(ServerArgs)}
             server_args, dropped = merge_rollout_server_args(
                 server_args,
                 rollout_args,
-                {field.name for field in dataclasses.fields(ServerArgs)},
+                accepted,
             )
             if dropped:
                 print(f"[modal-dojo] Not SGLang server arguments, skipped: {dropped}")

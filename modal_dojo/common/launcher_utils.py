@@ -523,7 +523,8 @@ def serialize_recipe_params(
     allocation = getattr(recipe, "gpu_allocation", None)
     if allocation is not None:
         result["allocated_gpus"] = allocation.total_gpus
-    for key in ("gpu_type", "cpu", "memory", "async_mode"):
+    # Runtime environment is not baked into image_id; serving must restore it.
+    for key in ("gpu_type", "cpu", "memory", "async_mode", "environment"):
         value = getattr(recipe, key, None)
         if value is not None:
             result[key] = serialize_recipe_param_value(key, value)

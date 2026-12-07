@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from modal_dojo.common import GPUType
 from modal_dojo.common.errors import DojoConfigError
+from modal_dojo.common.launcher_utils import REDACTED
 from modal_dojo.deploy_recipes.base import BaseDeployRecipe, DeployRecipeType
 
 if TYPE_CHECKING:
@@ -97,6 +98,8 @@ class SglangRecipe(BaseDeployRecipe):
         against, which matters for adapters only that build can load. Keyword
         arguments override any setting, such as a longer ``context_length`` or
         ``sglang_image`` for a run that predates ``TrainingRun.image_id``.
+        Recorded runtime environment variables are restored, with ``env_vars``
+        overriding individual keys. For older runs, pass ``env_vars`` explicitly.
 
         Raises:
             DojoConfigError: The run recorded no image and none was passed.
@@ -107,6 +110,11 @@ class SglangRecipe(BaseDeployRecipe):
             "sglang_image": run.image_id,
             # The training image already ships the Transformers its SGLang needs.
             "install_transformers_from_git": False,
+            "env_vars": {
+                key: value
+                for key, value in (recipe.get("environment") or {}).items()
+                if value != REDACTED
+            },
             "rollout_server_args": {
                 key.removeprefix("sglang_"): value
                 for key, value in recipe.items()
@@ -119,6 +127,7 @@ class SglangRecipe(BaseDeployRecipe):
             settings["gpu"] = recipe["gpu_type"]
         if recipe.get("rollout_num_gpus_per_engine"):
             settings["tp"] = int(recipe["rollout_num_gpus_per_engine"])
+        settings["env_vars"].update(overrides.pop("env_vars", {}) or {})
         settings.update(overrides)
         if not settings["sglang_image"]:
             raise DojoConfigError(
