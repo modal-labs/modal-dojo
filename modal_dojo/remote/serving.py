@@ -60,10 +60,10 @@ class SGLangEndpoint:
     """SGLang server. Spec keys: ``model_path``, ``served_model_name``,
     ``port``, ``tp``, ``dp``, ``server_args``, ``startup_timeout``, and
     optionally ``request_model``, the ``model`` warmup requests send (a LoRA
-    deployment's ``<served_model_name>:<adapter>``, so a bad adapter fails
-    startup instead of the first real request), and ``rollout_server_args``,
-    ``ServerArgs`` values filtered against this SGLang build before
-    ``server_args`` override them."""
+    deployment's ``<served_model_name>:<adapter>``, so warmup runs the
+    adapter's path), and ``rollout_server_args``, ``ServerArgs`` values
+    filtered against this SGLang build's launch flags before ``server_args``
+    override them."""
 
     @modal.enter()
     def start(self):
@@ -71,6 +71,7 @@ class SGLangEndpoint:
             build_server_cmd,
             merge_rollout_server_args,
             rewrite_chat_template_kwargs,
+            server_arg_names,
             start_server,
             wait_for_server_ready,
             warmup_chat_completions,
@@ -83,16 +84,12 @@ class SGLangEndpoint:
 
         server_args = spec["server_args"]
         if rollout_args := spec.get("rollout_server_args"):
-            import dataclasses
-
             from sglang.srt.server_args import (  # pyright: ignore[reportMissingImports]  # sglang is installed only in serving images
                 ServerArgs,
             )
 
             server_args, dropped = merge_rollout_server_args(
-                server_args,
-                rollout_args,
-                {field.name for field in dataclasses.fields(ServerArgs)},
+                server_args, rollout_args, server_arg_names(ServerArgs)
             )
             if dropped:
                 print(f"[modal-dojo] Not SGLang server arguments, skipped: {dropped}")
