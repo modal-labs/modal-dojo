@@ -630,6 +630,23 @@ async def complete_training_run(
     group_id: str | None,
 ) -> dict[str, Any]:
     assert run_record.metadata is not None
+    control = None
+    control_attempt = run_record.metadata.get("run_control_attempt")
+    if control_attempt:
+        from modal_dojo.common.run_control import ControlStore
+
+        control = await asyncio.to_thread(
+            ControlStore(run_record.training_run_id).state
+        )
+        if (
+            control is None
+            or control.attempt_id != control_attempt
+            or control.phase not in {"completed", "stopped"}
+        ):
+            raise RuntimeError(
+                "Training exited without a matching run-control completion acknowledgment."
+            )
+        run_record.metadata["run_control"] = control.model_dump(mode="json")
     payload = train_result_payload(
         app_name=app_name,
         framework=run_record.framework,
@@ -642,12 +659,18 @@ async def complete_training_run(
     run_record.app_name = app_name
     run_record.source_model = payload["model_config"]
     run_record.metrics = payload["metrics"]
-    await save_train_result_blob(payload, is_async=True)
-    run_record.status = TrainingRunStatus.COMPLETED
-    mark_training_attempt_finished(
-        run_record, status="completed", ended_at=int(time.time())
-    )
     await checkpoints_volume.commit.aio()
+    await save_train_result_blob(payload, is_async=True)
+    run_record.status = (
+        TrainingRunStatus.STOPPED
+        if control and control.phase == "stopped"
+        else TrainingRunStatus.COMPLETED
+    )
+    if run_record.status is TrainingRunStatus.STOPPED:
+        run_record.metadata["terminal_reason"] = "requested_stop_step"
+    mark_training_attempt_finished(
+        run_record, status=run_record.status.value, ended_at=int(time.time())
+    )
     print(f"TrainingRun saved: {run_record.training_run_id}")
     return payload
 
@@ -693,7 +716,14 @@ async def build_terminal_run_record(run_record: Any, training_run_id: str) -> An
         latest_run_record.error_message = run_record.error_message
     source_metadata = run_record.metadata or {}
     latest_metadata = dict(latest_run_record.metadata or {})
-    for key in ("last_attempt_status", "last_attempt_ended_at", "terminal_reason"):
+    for key in (
+        CHECKPOINT_LOCATION_METADATA_KEY,
+        "last_attempt_status",
+        "last_attempt_ended_at",
+        "terminal_reason",
+        "run_control",
+        "run_control_attempt",
+    ):
         if key in source_metadata:
             latest_metadata[key] = source_metadata[key]
     if latest_metadata:
@@ -831,6 +861,7 @@ def resumed_recipe(
     checkpoint: dict[str, Any] | None,
     *,
     overrides: dict[str, Any] | None = None,
+    training_run_id: str | None = None,
 ):
     """Apply resume defaults, then framework overrides; restore fields on exit."""
     overrides = overrides or {}
@@ -850,12 +881,22 @@ def resumed_recipe(
             iteration = checkpoint.get("resume_from_iteration")
             num_rollout = recipe.num_rollout
             if iteration is not None and recipe.effective_num_epoch() is None:
-                if iteration + 1 > num_rollout:
+                dynamic_target = False
+                if training_run_id and iteration + 1 >= num_rollout:
+                    from modal_dojo.common.run_control import control_status
+
+                    control = control_status(training_run_id)
+                    dynamic_target = bool(
+                        control.observed
+                        and control.observed.version >= 2
+                        and (control.requested or control.observed.request)
+                    )
+                if iteration + 1 > num_rollout and not dynamic_target:
                     raise RuntimeError(
                         f"Resume would start at rollout {iteration + 1}, "
                         f"but num_rollout={num_rollout}; nothing would run."
                     )
-                if iteration + 1 == num_rollout:
+                if iteration + 1 == num_rollout and not dynamic_target:
                     print(
                         "WARNING: Resume checkpoint is already at the final configured "
                         "rollout; the retry will exit without running another rollout.",
@@ -903,6 +944,26 @@ async def training_run_lifecycle(run_record: TrainingRun, status_token: str = ""
         raise
     finally:
         if run_record.status is not TrainingRunStatus.RUNNING:
+            if run_record.status is TrainingRunStatus.FAILED and (
+                run_record.metadata or {}
+            ).get("run_control_attempt"):
+                from modal_dojo.common.run_control import ControlStore
+
+                store = ControlStore(run_record.training_run_id)
+                try:
+                    control = await asyncio.to_thread(store.state)
+                    if (
+                        control
+                        and control.attempt_id
+                        == run_record.metadata["run_control_attempt"]
+                    ):
+                        control.phase = "failed"
+                        await asyncio.to_thread(store.publish, control, durable=True)
+                        run_record.metadata["run_control"] = control.model_dump(
+                            mode="json"
+                        )
+                except Exception as exc:
+                    print(f"Failed to record run-control failure: {exc}")
             latest = await build_terminal_run_record(
                 run_record, run_record.training_run_id
             )
@@ -966,6 +1027,12 @@ async def run_training_attempts(
                 flush=True,
             )
         cmd = build_cmd()
+        control_attempt = _secrets.token_hex(16)
+        run_record.metadata = {
+            **(run_record.metadata or {}),
+            "run_control_attempt": control_attempt,
+        }
+        runtime_env["env_vars"]["MODAL_DOJO_CONTROL_ATTEMPT"] = control_attempt
         await run_record.save(is_async=True)
         print(f"Command: {cmd}")
         print(f"Runtime environment variables: {sorted(runtime_env['env_vars'])}")

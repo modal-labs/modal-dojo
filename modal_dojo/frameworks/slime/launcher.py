@@ -24,6 +24,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 from modal import App, Image, Secret
+from modal import __version__ as MODAL_VERSION
 
 from modal_dojo.common import hf_secrets, proxy_auth_secrets
 
@@ -92,7 +93,11 @@ from .modal_helpers.utils import (
 )
 from modal_dojo.common.budget import driver_budget_env
 from modal_dojo.common.budget_stop_patch import encoded_patch as budget_stop_patch
-from modal_dojo.common.patches import _MEGATRON_PATCHES, encode_patch
+from modal_dojo.common.patches import (
+    _MEGATRON_PATCHES,
+    encode_patch,
+    training_control_patch_command,
+)
 from modal_dojo.common.checkpoint import Checkpoint
 from modal_dojo.common.framework import Framework
 
@@ -470,7 +475,7 @@ def build_slime_app(
         resolve_trackio_destination(slime.metrics)
     image = apply_metric_image(image, slime.metrics)
     image = image.add_local_python_source("modal_dojo", copy=True)
-    image = image.uv_pip_install("randomname==0.2.1")
+    image = image.uv_pip_install("randomname==0.2.1", f"modal=={MODAL_VERSION}")
     image = mount_tools_dir(image)
     image = mount_caller_source(image, caller_script)
 
@@ -510,7 +515,8 @@ def build_slime_app(
             f"echo {_PATCH_CHECKPOINT_SAVE_B64} | base64 -d | python3",
         )
     train_image = train_image.run_commands(
-        f"echo {_PATCH_CHECKPOINT_COMMIT_B64} | base64 -d | python3"
+        f"echo {_PATCH_CHECKPOINT_COMMIT_B64} | base64 -d | python3",
+        training_control_patch_command(SLIME_ROOT, train_async=slime.train_async),
     )
     if _has_gdn:
         train_image = train_image.run_commands(
@@ -900,7 +906,9 @@ def build_slime_app(
                     save_root, is_complete=is_complete_torch_dist_checkpoint_dir
                 )
                 record_resume_checkpoint(run_record, resume_checkpoint)
-                with shared.resumed_recipe(slime, save_root, resume_checkpoint):
+                with shared.resumed_recipe(
+                    slime, save_root, resume_checkpoint, training_run_id=training_run_id
+                ):
                     if (
                         resume_checkpoint is None
                         and slime.megatron_to_hf_mode == "bridge"

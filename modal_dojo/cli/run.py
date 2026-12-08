@@ -902,6 +902,48 @@ def run_group() -> None:
     """Inspect and manage runs."""
 
 
+def _control_run(run_id: str):
+    from modal_dojo.common.run import TrainingRun
+
+    try:
+        return TrainingRun.from_id(run_id)
+    except KeyError as exc:
+        raise CLIError(
+            f"Training run {run_id!r} was not found.",
+            error="run_not_found",
+            exit_code=ExitCode.NOT_FOUND,
+        ) from exc
+
+
+@run_group.command(
+    "set-steps",
+    help="Set a running job's final rollout step, shortening or lengthening it. Uses Modal credentials.",
+)
+@click.argument("run_id")
+@click.option(
+    "--at-step",
+    type=click.IntRange(min=1),
+    required=True,
+    help="Absolute one-based rollout step; can shorten or lengthen the run. Preserves the LR schedule.",
+)
+@json_option
+def set_steps_command(*, run_id: str, at_step: int, json_output: bool) -> None:
+    try:
+        request = _control_run(run_id).set_steps(at_step)
+    except ValueError as exc:
+        raise CLIError(
+            str(exc), error="stop_request_rejected", exit_code=ExitCode.USAGE
+        ) from exc
+    if json_output:
+        print_json(
+            {"run_id": run_id, "status": "submitted", **request.model_dump(mode="json")}
+        )
+    else:
+        print_renderable(
+            Text(f"Requested final step {at_step}. Awaiting trainer acknowledgment.")
+        )
+
+
 @run_group.command(
     "get",
     help="Show a run's status and top-level metadata.",
