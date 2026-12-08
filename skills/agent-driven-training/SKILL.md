@@ -173,27 +173,8 @@ function.
 
 ## Stop or relaunch
 
-For a requested stop after a particular training step, prefer cooperative
-stopping once the training driver has started:
-
-```bash
-uv run modal-dojo run stop <run-id> --at-step 30
-uv run modal-dojo run control <run-id> --json
-```
-
-The target is an absolute, one-based rollout step and can exceed the original
-horizon. It can be revised until stopping starts. Launch-time Budget limits
-still apply. The LR schedule is preserved: linear/cosine schedules remain at
-minimum LR after their original decay horizon (possibly zero). Submission is not trainer
-acknowledgment: check the request ID and `request_status`, then monitor the run
-until it stops with its checkpoint saved. A late request can stop after a later
-step. Older runs without the integration and runs with saving disabled cannot
-use this operation. `TrainingRun.stop_at(step)` and `.control_status()` expose
-the same API. This does not change the learning-rate schedule.
-
 If the authorized task includes stopping or fixing the run, obtain the Modal
-app ID from `modal-dojo run get`. For an immediate infrastructure stop (which
-does not guarantee a fresh checkpoint), use:
+app ID from `modal-dojo run get`, then use:
 
 ```bash
 uv run modal app stop <app-id>
