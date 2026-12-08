@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import dataclass, make_dataclass
+from dataclasses import dataclass
 from types import ModuleType
 from unittest.mock import MagicMock, patch
 
 import modal
-import msgspec
 import pytest
 
 from modal_dojo import CustomDeployment
@@ -443,6 +442,25 @@ def test_rollout_settings_this_sglang_accepts_become_flags() -> None:
     assert cmd[index : index + 4] == ["--cuda-graph-bs", "1", "2", "4"]
 
 
+def test_server_arg_names_come_from_sglangs_cli_parser() -> None:
+    from modal_dojo.deploy_recipes.sglang_recipe._sglang_endpoint import (
+        server_arg_names,
+    )
+
+    class StructServerArgs:
+        """Like ServerArgs in SGLang builds where it is a msgspec Struct, not a dataclass."""
+
+        @staticmethod
+        def add_cli_args(parser) -> None:
+            parser.add_argument("--lora-use-virtual-experts", action="store_true")
+            parser.add_argument("--tp-size", type=int)
+
+    assert server_arg_names(StructServerArgs) == {
+        "lora_use_virtual_experts",
+        "tp_size",
+    }
+
+
 def test_sglang_app_serves_on_a_modal_image_id() -> None:
     captured: dict = {}
     run = _trained_run()
@@ -491,24 +509,19 @@ def test_run_image_id_is_the_built_image() -> None:
     assert run_image_id(object.__new__(modal.App)) == ""
 
 
-@pytest.mark.parametrize("record_type", ["dataclass", "struct"])
 @pytest.mark.parametrize("dp", [None, 1])
-def test_sglang_start_filters_rollout_args_and_warms_adapter(
-    monkeypatch, record_type, dp
-):
+def test_sglang_start_honors_dp_override_and_warms_adapter(monkeypatch, dp):
     from modal_dojo.deploy_recipes.sglang_recipe import _sglang_endpoint as endpoint
 
-    fields = [
-        ("context_length", int, 32768),
-        ("lora_backend", str, "triton"),
-        ("attn_dp_size", int, 1),
-    ]
+    class ServerArgs:
+        @staticmethod
+        def add_cli_args(parser):
+            parser.add_argument("--context-length", type=int)
+            parser.add_argument("--lora-backend")
+            parser.add_argument("--attn-dp-size", type=int)
+
     server_args = ModuleType("sglang.srt.server_args")
-    server_args.ServerArgs = (
-        make_dataclass("ServerArgs", fields)
-        if record_type == "dataclass"
-        else msgspec.defstruct("ServerArgs", fields, dict=True)
-    )
+    server_args.ServerArgs = ServerArgs
     monkeypatch.setitem(sys.modules, "sglang.srt.server_args", server_args)
     run = _trained_run()
     run.config["recipe"].update(
