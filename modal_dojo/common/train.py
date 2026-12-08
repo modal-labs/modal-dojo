@@ -739,6 +739,7 @@ class TrainConfig:
         from modal_dojo.common.config import (
             CONFIG_PATH,
             get_framework_status_url,
+            has_framework_status_url_override,
         )
 
         from modal_dojo.common.status_reporter import enqueue_framework_status
@@ -752,7 +753,8 @@ class TrainConfig:
             _warn_routing_replay_with_custom_rollout(self.recipe)
         _confirm_launch_warnings(caught)
         training_run_id = self._generate_training_run_id()
-        ensure_dashboard_deployed(respect_status_url_override=True)
+        if not has_framework_status_url_override():
+            ensure_dashboard_deployed()
         framework_status_url = get_framework_status_url() or ""
         framework_status_token = _secrets.token_urlsafe(32)
 

@@ -675,15 +675,13 @@ def build_slime_app(
                     f"Selected reference checkpoint is incomplete: {checkpoint.path}"
                 )
             print(f"Using selected trained reference checkpoint at {checkpoint.path}.")
-            if training_run_id:
-                flush_status_reporter(timeout_seconds=2.0)
+            flush_status_reporter(timeout_seconds=2.0)
             return None
         if _is_unmanaged_reference_checkpoint(
             save_path, explicit_ref_load=_explicit_ref_load
         ):
             print(f"Using existing user-provided reference checkpoint at {save_path}.")
-            if training_run_id:
-                flush_status_reporter(timeout_seconds=2.0)
+            flush_status_reporter(timeout_seconds=2.0)
             return None
         current_config = _build_conversion_config(slime, model=model)
         cache_status, stored_config = _checkpoint_conversion_cache_status(

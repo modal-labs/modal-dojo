@@ -260,27 +260,23 @@ def test_auto_deploy_skips_when_version_is_unknown(config_path, monkeypatch):
     assert calls == []
 
 
-def test_auto_deploy_skips_when_framework_status_url_is_overridden(
+def test_framework_status_url_override_does_not_block_eval_dashboard(
     config_path, monkeypatch
 ):
+    monkeypatch.delenv("MODAL_DOJO_FRAMEWORK_STATUS_URL", raising=False)
+    assert not config.has_framework_status_url_override()
+
+    monkeypatch.setenv("MODAL_DOJO_FRAMEWORK_STATUS_URL", "   ")
+    assert not config.has_framework_status_url_override()
+
     monkeypatch.setenv(
         "MODAL_DOJO_FRAMEWORK_STATUS_URL", "https://custom-status.example/api"
     )
-    monkeypatch.setattr(
-        cli_setup_module,
-        "deployed_dashboard_url",
-        lambda: pytest.fail("should not probe Modal dashboard when status URL is set"),
-    )
-    calls = _record_setup(monkeypatch)
+    assert config.has_framework_status_url_override()
 
-    assert (
-        cli_setup_module.ensure_dashboard_deployed(respect_status_url_override=True)
-        is None
-    )
-    assert calls == []
-
-    # Default (used by offline EvalConfig.evaluate) still provisions the dashboard.
+    # ensure_dashboard_deployed itself (used by offline EvalConfig.evaluate) still provisions.
     monkeypatch.setattr(cli_setup_module, "deployed_dashboard_url", lambda: None)
+    calls = _record_setup(monkeypatch)
     assert cli_setup_module.ensure_dashboard_deployed() == "https://dashboard.test"
     assert calls == [{"interactive": False, "proxy_auth": ProxyAuthMode.UNSPECIFIED}]
 
