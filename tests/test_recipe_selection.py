@@ -327,6 +327,24 @@ def test_miles_qwen35_sft_allows_harness_token_replay() -> None:
     assert recipe._fields()["rollout_function_path"] == recipe.rollout_function
 
 
+@pytest.mark.parametrize("empty_path", [None, ""])
+def test_empty_native_rollout_override_keeps_sft_default(tmp_path, empty_path):
+    import yaml
+
+    recipe = MilesRecipe(
+        loss_type="sft_loss", extra_config={"rollout_function_path": empty_path}
+    )
+    prepare_launch_config(
+        recipe, None, str(tmp_path), yaml_config_fields=("extra_config",)
+    )
+    assert (
+        recipe._fields()["rollout_function_path"]
+        == "miles.rollout.sft_rollout.generate_rollout"
+    )
+    with open(recipe.extra_config) as stream:
+        assert "rollout_function_path" not in yaml.safe_load(stream)
+
+
 @pytest.mark.parametrize("inline_override", [False, True])
 def test_miles_pretokenized_mode_survives_materialization(tmp_path, inline_override):
     import yaml
@@ -351,7 +369,44 @@ def test_miles_pretokenized_mode_survives_materialization(tmp_path, inline_overr
             args[args.index("--rollout-function-path") + 1]
             == "modal_dojo.frameworks.miles.sft_rollout.generate_rollout"
         )
-        assert recipe._escape_hatch_values()["modal_dojo_sft_pretokenized"] is True
+        assert recipe._pretokenized_sft
+        assert "modal_dojo_sft_pretokenized" not in recipe._escape_hatch_values()
+
+
+def test_miles_can_override_materialized_pretokenized_mode(tmp_path):
+    from modal_dojo.common.launcher_utils import set_escape_hatch_value
+
+    recipe = MilesRecipe(
+        loss_type="sft_loss", extra_config={"loss_mask_type": "pretokenized"}
+    )
+    prepare_launch_config(
+        recipe, None, str(tmp_path), yaml_config_fields=("extra_config",)
+    )
+    set_escape_hatch_value(recipe, "loss_mask_type", "qwen3")
+    assert not recipe._pretokenized_sft
+    assert (
+        recipe._fields()["rollout_function_path"]
+        == "miles.rollout.sft_rollout.generate_rollout"
+    )
+    assert recipe._fields()["loss_mask_type"] == "qwen3"
+
+
+def test_miles_repeated_materialization_rederives_sft_settings(tmp_path):
+    import yaml
+
+    recipe = MilesRecipe(loss_type="sft_loss", loss_mask_type="pretokenized")
+    prepare_launch_config(
+        recipe, None, str(tmp_path), yaml_config_fields=("extra_config",)
+    )
+    recipe.loss_type = "policy_loss"
+    recipe.loss_mask_type = "qwen"
+    recipe.rollout_shuffle = True
+    prepare_launch_config(
+        recipe, None, str(tmp_path), yaml_config_fields=("extra_config",)
+    )
+    with open(recipe.extra_config) as stream:
+        assert not yaml.safe_load(stream)
+    assert not recipe._pretokenized_sft
 
 
 @pytest.mark.parametrize("inline_config", [False, True])

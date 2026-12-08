@@ -783,12 +783,18 @@ class MilesRecipe(BaseTrainRecipe):
             object.__setattr__(self, "extra_config", cfg)
         return self
 
+    @property
+    def _pretokenized_sft(self) -> bool:
+        mode = super()._escape_hatch_values().get("loss_mask_type", self.loss_mask_type)
+        return self.loss_type == "sft_loss" and mode == "pretokenized"
+
     def _escape_hatch_values(self) -> dict[str, Any]:
         """Derive trainer-only SFT settings without changing the RL preset."""
         cfg = dict(super()._escape_hatch_values())
+        if not cfg.get("rollout_function_path"):
+            cfg.pop("rollout_function_path", None)
         if self.loss_type == "sft_loss":
-            if cfg.get("loss_mask_type", self.loss_mask_type) == "pretokenized":
-                cfg["modal_dojo_sft_pretokenized"] = True
+            if self._pretokenized_sft:
                 # Miles only accepts its native mask names. The replay callback
                 # uses the supplied mask instead, so omit this YAML override.
                 cfg.pop("loss_mask_type", None)
@@ -1027,7 +1033,7 @@ class MilesRecipe(BaseTrainRecipe):
                 )
             )
         overrides = self._escape_hatch_values()
-        pretokenized = overrides.get("modal_dojo_sft_pretokenized", False)
+        pretokenized = self._pretokenized_sft
         custom_rollout = overrides.get("rollout_function_path") or overrides.get(
             "rollout_function", fields.get("rollout_function")
         )
