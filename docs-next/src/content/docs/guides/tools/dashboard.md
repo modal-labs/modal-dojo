@@ -90,7 +90,7 @@ You'll see:
 
 ## Logs
 
-Logs live in the Modal dashboard; a run's Logs tab links out to its Modal app page.
+Logs live in the Modal dashboard; a run's Logs tab opens its Modal app page.
 
 ## Housekeeping
 

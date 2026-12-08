@@ -55,8 +55,8 @@
     timingRunStart,
   } from "../lib/timing.js";
 
-  /** @typedef {"summary" | "metrics" | "rollouts" | "logs"} TabId */
-  const DETAIL_TABS = new Set(["summary", "metrics", "rollouts", "logs"]);
+  /** @typedef {"summary" | "metrics" | "rollouts"} TabId */
+  const DETAIL_TABS = new Set(["summary", "metrics", "rollouts"]);
   const DEFAULT_TAB = "summary";
   let pendingRolloutLink = null;
 
@@ -202,7 +202,7 @@
     };
   });
 
-  // Active tab: "summary" | "rollouts" | "logs". One-way sync with the URL:
+  // Active tab: "summary" | "metrics" | "rollouts". One-way sync with the URL:
   // init/popstate/runId read URL → activeTab; selectTab writes pushState.
   let activeTab = $state(/** @type {TabId} */ (DEFAULT_TAB));
   let isSftRun = $derived(run?.training_type === "sft");
@@ -1263,7 +1263,7 @@
         ...(isSftRun
           ? []
           : [{ value: "rollouts", label: "Rollouts", count: rolloutSummaries.length || undefined }]),
-        { value: "logs", label: "Logs" },
+        ...(run?.modal_app_url ? [{ value: "logs", label: "Logs", href: run.modal_app_url }] : []),
       ]}
     />
 
@@ -1831,22 +1831,6 @@
     {:else if activeTab === "metrics"}
       <div class="tab-panel">
         <RunMetricsPanel {runId} {isRunning} />
-      </div>
-    {:else if activeTab === "logs"}
-      <div class="tab-panel">
-        {#if run?.modal_app_url}
-          <div class="detail-empty">
-            Logs live in the Modal dashboard:
-            <a
-              class="text-(--accent) underline-offset-2 hover:underline"
-              href={run.modal_app_url}
-              target="_blank"
-              rel="noopener noreferrer"
-            >Open in Modal</a>
-          </div>
-        {:else}
-          <div class="detail-empty">Logs live in the Modal dashboard once the run's app is live.</div>
-        {/if}
       </div>
     {/if}
   {/if}

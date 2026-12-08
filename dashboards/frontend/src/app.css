@@ -654,6 +654,7 @@ table.resizable-table.sticky-first-column tr.row-selected td:first-child {
   border-bottom: 2px solid transparent;
   background: none;
   color: var(--muted);
+  text-decoration: none;
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
