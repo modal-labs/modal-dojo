@@ -20,11 +20,9 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode
 from typing import (
-    Any,
     Annotated,
     Awaitable,
     Callable,
-    Iterable,
     TypedDict,
     cast,
 )
@@ -34,7 +32,7 @@ from modal.exception import Error
 
 
 # Imported at module scope so FastAPI can resolve endpoint annotations such as
-# ``request: Request`` in stream_run_logs(). Under ``from __future__ import
+# ``request: Request`` in login_submit(). Under ``from __future__ import
 # annotations`` all type hints are strings, and FastAPI evaluates them
 # against the *defining function's* ``__globals__`` (i.e. this module).
 # Importing ``Request`` only inside ``fastapi_app()`` makes the name
@@ -106,7 +104,6 @@ from modal_dojo.common.step_timing import (
     rollout_lanes,
     validate_timing_record,
 )
-from modal_dojo.common.time import parse_time as _parse_log_time
 from modal_dojo.common.training_rollout import (
     TrainingRolloutResult,
     TrainingRolloutSummary,
@@ -125,15 +122,6 @@ SummaryLoader = Callable[[], Awaitable[list[JsonDict]]]
 # Repeated params (``?status=failed&status=stopped``) mirror the run list's
 # multi-select chips; an absent facet means "every bucket".
 FacetParam = Annotated[list[str] | None, Query()]
-
-
-# A single historical log line from ``AppFetchLogs``
-class LogEntry(TypedDict):
-    task_id: str
-    line: str
-    fd: int
-    ts: float | None
-    ts_ns: int | None
 
 
 class TimingFileCache(TypedDict):
@@ -224,10 +212,6 @@ app = modal.App(DASHBOARD_APP_NAME, image=image)
 STATIC_DIR = "/app/frontend/dist"
 
 
-# Underscore-prefixed so it shows up as an auto-managed secret in the Modal
-# Secrets UI and is auto-created on first deploy from ~/.modal.toml.
-MODAL_CREDS_SECRET_NAME = "_training-gym-modal-creds"
-
 # Routes that must bypass the password. These endpoints authenticate with their
 # own per-run bearer token; the auth status routes must answer without a login.
 PASSWORD_EXEMPT_PATHS = frozenset(
@@ -264,136 +248,18 @@ def _timing_debug(event: str, **fields: object) -> None:
     )
 
 
-def _resolve_log_window(
-    since_ts: float | None,
-    until_ts: float | None,
-    *,
-    default_since: float,
-    default_until: float,
-    now: float,
-) -> tuple[float, float]:
-    """Resolve the ``[since, until]`` log window to concrete epoch seconds.
-
-    ``since_ts`` / ``until_ts`` are the already-parsed request bounds (``None``
-    when the caller didn't supply one). Unset bounds fall back to
-    ``default_since`` / ``default_until`` (typically the run's lifetime), and
-    ``until`` defaults to ``now`` whenever it resolves to a non-positive value
-    (e.g. the run hasn't ended). ``since`` is floored at 0 so a negative
-    relative age can't reach before the epoch.
-    """
-    if since_ts is None:
-        since_ts = float(default_since)
-    if until_ts is None:
-        until_ts = float(default_until)
-    if until_ts <= 0:
-        until_ts = now
-    return max(0.0, since_ts), until_ts
-
-
-def _parse_log_batches(batches: Iterable[Any]) -> list[LogEntry]:
-    """Flatten Modal ``AppFetchLogs`` batches into ``LogEntry`` dicts."""
-    logs: list[LogEntry] = []
-    for batch in batches:
-        for item in batch.items:
-            if not item.data:
-                continue
-            ts = float(getattr(item, "timestamp", 0) or 0)
-            ts_ns = int(getattr(item, "timestamp_ns", 0) or 0)
-            entry: LogEntry = {
-                "task_id": batch.task_id,
-                "line": item.data,
-                "fd": int(getattr(item, "file_descriptor", 0) or 0),
-                "ts": ts or None,
-                "ts_ns": ts_ns or None,
-            }
-            logs.append(entry)
-    return logs
-
-
-def _compute_next_page(logs: list[LogEntry], limit: int) -> tuple[bool, float | None]:
-    """Derive ``(has_more, next_until)`` for keyset pagination."""
-    has_more = len(logs) >= limit
-    next_until: float | None = None
-    if has_more and logs:
-        oldest = logs[0]
-        oldest_ns = oldest.get("ts_ns") or int(
-            (oldest.get("ts") or 0.0) * 1_000_000_000
-        )
-        next_until = (oldest_ns - 1) / 1_000_000_000
-    return has_more, next_until
-
-
-def ensure_creds_secret(interactive: bool = False) -> bool:
-    """Make sure the ``_training-gym-modal-creds`` Modal Secret exists.
-
-    Idempotent: returns True if the secret was already present or if we
-    successfully created it from ``~/.modal.toml``. Returns False if we
-    can't find creds and ``interactive`` is False (or the user skipped).
-
-    Called both from ``modal-dojo setup`` and at module-load of this file
-    so that ``modal deploy dashboards/app.py`` works without any prior
-    setup step — as long as the user has a valid ``~/.modal.toml``.
-    """
-    if not _is_local():
-        # Inside a Modal container we have no credentials and no need to
-        # create anything; the secret was already provisioned at deploy.
-        return True
-
-    from modal_dojo.common.config import resolve_modal_creds
-
-    token_id, token_secret, source = resolve_modal_creds()
-
-    if not token_id or not token_secret:
-        if not interactive:
-            return False
-        from getpass import getpass
-
-        print(
-            "\nThe dashboard needs Modal workspace credentials to stream "
-            "training-run logs into the UI.\n"
-            "Couldn't find creds in MODAL_TOKEN_* env vars or "
-            "~/.modal.toml — provide them now (or Ctrl-C to skip).\n"
-            "Find your tokens at https://modal.com/settings/tokens.\n"
-        )
-        try:
-            token_id = input("MODAL_TOKEN_ID: ").strip()
-            token_secret = getpass("MODAL_TOKEN_SECRET (hidden): ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\nSkipping Modal Secret setup.")
-            return False
-        source = "user input"
-
-    if not token_id or not token_secret:
-        return False
-
-    try:
-        env_values = {"MODAL_TOKEN_ID": token_id, "MODAL_TOKEN_SECRET": token_secret}
-        modal.Secret.objects.create(
-            MODAL_CREDS_SECRET_NAME, env_values, allow_existing=True
-        )
-        modal.Secret.from_name(MODAL_CREDS_SECRET_NAME).update(env_values)
-        print(f"Provisioned Modal Secret {MODAL_CREDS_SECRET_NAME!r} (from {source}).")
-        return True
-    except Exception as exc:
-        print(
-            f"WARNING: failed to create Modal Secret {MODAL_CREDS_SECRET_NAME!r}: {exc}"
-        )
-        return False
-
-
 def _function_secrets() -> list[modal.Secret]:
     """Secrets mounted on the ASGI function.
 
     The password Secret is optional and mounted only when it exists; absent
     it, ``DASHBOARD_PASSWORD`` is never injected and the dashboard is open.
     """
-    secrets = [modal.Secret.from_name(MODAL_CREDS_SECRET_NAME)]
     password = modal.Secret.from_name(DASHBOARD_PASSWORD_SECRET_NAME)
     try:
         password.hydrate()
     except Exception:
-        return secrets
-    return [*secrets, password]
+        return []
+    return [password]
 
 
 def set_dashboard_password(password: str) -> str:
@@ -411,14 +277,6 @@ def set_dashboard_password(password: str) -> str:
     modal.Secret.objects.delete(DASHBOARD_PASSWORD_SECRET_NAME, allow_missing=True)
     modal.Secret.objects.create(DASHBOARD_PASSWORD_SECRET_NAME, env)
     return env.get("DASHBOARD_CLI_TOKEN", "")
-
-
-# Auto-create the creds secret at module-load so `modal deploy
-# dashboards/app.py` works out of the box. Gated to local context so it never
-# fires inside the deployed container. The password secret is intentionally
-# NOT auto-created — no secret means no auth.
-if _is_local():
-    ensure_creds_secret(interactive=False)
 
 
 def _run_compact_sync() -> None:
@@ -608,7 +466,6 @@ def fastapi_app():
         JSONResponse,
         RedirectResponse,
         Response,
-        StreamingResponse,
     )
     from fastapi.staticfiles import StaticFiles
 
@@ -947,42 +804,6 @@ def fastapi_app():
             return response
 
     web.mount("/assets", _HashedAssets(directory=f"{STATIC_DIR}/assets"), name="assets")
-
-    # ── Shared Modal client ───────────────────────────────────────────────
-    # Opens a client at startup and reuses it across all requests.
-    modal_client: Any | None = None
-    modal_client_lock = asyncio.Lock()
-
-    async def get_modal_client() -> Any | None:
-        """Return the shared, connection-open Modal client.
-
-        Creates it once (guarded by a lock) and reuses it thereafter. Returns
-        ``None`` when no credentials are configured.
-        """
-        nonlocal modal_client
-        if modal_client is not None:
-            return modal_client
-
-        token_id = os.environ.get("MODAL_TOKEN_ID", "")
-        token_secret = os.environ.get("MODAL_TOKEN_SECRET", "")
-        if not token_id or not token_secret:
-            return None
-
-        from modal_dojo.common._modal_compat import open_async_client
-
-        async with modal_client_lock:
-            if modal_client is None:
-                modal_client = await open_async_client(token_id, token_secret)
-            return modal_client
-
-    @web.on_event("startup")
-    async def _open_modal_client() -> None:
-        # Warm the shared client at startup. Failures here are non-fatal:
-        # endpoints fall back to lazy init and surface error if creds are missing.
-        try:
-            await get_modal_client()
-        except Exception:
-            pass
 
     async def _flush_unpersisted_timing(
         training_run_id: str, entry: TimingEntry
@@ -1975,261 +1796,6 @@ def fastapi_app():
                     detail=str(exc),
                 )
         return JSONResponse(response())
-
-    # ── Live Modal log stream (SSE, pure pass-through) ───────────────────
-
-    @web.get("/api/runs/{training_run_id}/logs/stream")
-    async def stream_run_logs(
-        training_run_id: str,
-        request: Request,
-        search: str = "",
-        max_lines_per_sec: int = 0,
-    ):
-        """Server-Sent Events stream of the underlying Modal app's logs.
-
-        Pure pass-through: we open a long-poll ``AppGetLogs`` stream against
-        the run's ``modal_app_id`` and forward each batch as an SSE ``data``
-        event. Nothing is persisted on the dashboard side.
-
-        Query params:
-          - ``search``: case-insensitive substring filter; lines that don't
-            match are silently dropped.
-          - ``max_lines_per_sec``: integer rate cap. Lines exceeding the cap
-            in any 1-second window are dropped; a single ``dropped`` event
-            is emitted per second summarizing the count.
-        """
-        import json
-
-        from modal_dojo.common._modal_compat import stream_app_logs
-
-        run = await _get_run_or_404(training_run_id)
-
-        app_id = (run.modal_app_id or "").strip()
-        if not app_id:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"TrainingRun {training_run_id!r} has no modal_app_id "
-                    "yet — logs not available."
-                ),
-            )
-
-        search_lower = search.strip().lower() if search else ""
-        rate_cap = max(0, int(max_lines_per_sec or 0))
-
-        async def event_stream():
-            try:
-                client = await get_modal_client()
-            except Exception as exc:
-                yield (
-                    "event: error\n"
-                    f"data: {json.dumps({'error': f'auth failed: {exc!s}'})}\n\n"
-                )
-                return
-            if client is None:
-                yield (
-                    "event: error\n"
-                    f"data: {json.dumps({'error': 'No Modal credentials configured. Run modal-dojo setup.'})}\n\n"
-                )
-                return
-
-            last_entry_id = ""
-            window_start = time.monotonic()
-            window_emitted = 0
-            window_dropped = 0
-            consecutive_errors = 0
-            max_consecutive_errors = 10
-
-            def _drain_drop_event() -> str | None:
-                nonlocal window_dropped
-                if not window_dropped:
-                    return None
-                payload = {"dropped": window_dropped}
-                window_dropped = 0
-                return f"event: dropped\ndata: {json.dumps(payload)}\n\n"
-
-            while True:
-                if await request.is_disconnected():
-                    return
-                try:
-                    async for log_batch in stream_app_logs(
-                        client,
-                        app_id=app_id,
-                        timeout=55,
-                        last_entry_id=last_entry_id,
-                    ):
-                        if await request.is_disconnected():
-                            return
-                        consecutive_errors = 0
-                        if log_batch.entry_id:
-                            last_entry_id = log_batch.entry_id
-                        for log in log_batch.items:
-                            if not log.data:
-                                continue
-                            if search_lower and search_lower not in log.data.lower():
-                                continue
-
-                            now = time.monotonic()
-                            if now - window_start >= 1.0:
-                                drop_event = _drain_drop_event()
-                                if drop_event:
-                                    yield drop_event
-                                window_start = now
-                                window_emitted = 0
-
-                            if rate_cap and window_emitted >= rate_cap:
-                                window_dropped += 1
-                                continue
-
-                            window_emitted += 1
-                            payload: dict[str, str | float] = {
-                                "task_id": log_batch.task_id,
-                                "line": log.data,
-                            }
-                            ts = getattr(log, "timestamp", 0) or 0
-                            if ts:
-                                payload["ts"] = ts
-                            yield f"data: {json.dumps(payload)}\n\n"
-                        if log_batch.app_done:
-                            drop_event = _drain_drop_event()
-                            if drop_event:
-                                yield drop_event
-                            yield "event: done\ndata: {}\n\n"
-                            return
-                except asyncio.CancelledError:
-                    return
-                except Exception as exc:
-                    consecutive_errors += 1
-                    if consecutive_errors >= max_consecutive_errors:
-                        yield (
-                            "event: error\n"
-                            f"data: {json.dumps({'error': f'log stream failed after {consecutive_errors} retries: {exc!s}'})}\n\n"
-                        )
-                        return
-                    backoff = min(2 ** (consecutive_errors - 1), 10)
-                    yield (
-                        "event: reconnect\n"
-                        f"data: {json.dumps({'reason': str(exc)})}\n\n"
-                    )
-                    try:
-                        await asyncio.sleep(backoff)
-                    except asyncio.CancelledError:
-                        return
-
-        return StreamingResponse(
-            event_stream(),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-            },
-        )
-
-    # ── Historical Modal logs ──────────────
-
-    @web.get("/api/runs/{training_run_id}/logs")
-    async def get_run_logs(
-        training_run_id: str,
-        since: str = "",
-        until: str = "",
-        max_lines: int = 100,
-        search: str = "",
-    ):
-        """Historical log fetch for a run, backed by Modal's ``AppFetchLogs``.
-
-        Returns the most recent ``max_lines`` entries within the ``[since, until]``
-        window, oldest-first.
-
-        Query params:
-          - ``since`` / ``until``: window bounds as epoch seconds, ISO 8601, or a
-            relative age (``30m`` / ``2h`` / ``1d`` / ``45s`` = "N ago").
-            ``since`` is exclusive and ``until`` is inclusive. Defaults to the run's
-            lifetime.
-          - ``max_lines``: max entries to return (default 100). Throws if negative or too large.
-            These are the newest entries in the window (ClickHouse caps a single
-            fetch at 20000).
-          - ``search``: case-insensitive substring filter.
-
-        Returns a JSON object with the following fields:
-          - ``logs``: a list of log entries
-          - ``has_more``: whether there are more log entries to fetch
-          - ``next_until``: the timestamp of the next log entry to fetch
-        """
-        from modal_dojo.common._modal_compat import fetch_app_logs
-
-        if max_lines < 0:
-            raise HTTPException(status_code=400, detail="max_lines must be positive")
-
-        run = await _get_run_or_404(training_run_id)
-
-        app_id = (run.modal_app_id or "").strip()
-        if not app_id:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"TrainingRun {training_run_id!r} has no modal_app_id "
-                    "yet — logs not available."
-                ),
-            )
-
-        now = time.time()
-        since_ts = _parse_log_time(since, now)
-        until_ts = _parse_log_time(until, now)
-        for value, parsed, name in (
-            (since, since_ts, "since"),
-            (until, until_ts, "until"),
-        ):
-            if value and parsed is None:
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"{name} must be epoch seconds, ISO 8601, "
-                        "or a relative time such as 24h"
-                    ),
-                )
-        since_ts, until_ts = _resolve_log_window(
-            since_ts,
-            until_ts,
-            default_since=run.started_at or run.created_at or 0,
-            default_until=run.ended_at or run.completed_at or 0,
-            now=now,
-        )
-
-        try:
-            client = await get_modal_client()
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"Modal auth: {exc!s}") from exc
-        if client is None:
-            raise HTTPException(
-                status_code=503,
-                detail="No Modal credentials configured. Run modal-dojo setup.",
-            )
-
-        try:
-            batches = await fetch_app_logs(
-                client,
-                app_id=app_id,
-                since=since_ts,
-                until=until_ts,
-                limit=max_lines,
-                search_text=search.strip(),
-            )
-        except Exception as exc:
-            raise HTTPException(
-                status_code=502, detail=f"AppFetchLogs: {exc!s}"
-            ) from exc
-
-        logs = _parse_log_batches(batches)
-        has_more, next_until = _compute_next_page(logs, max_lines)
-
-        return JSONResponse(
-            {
-                "logs": logs,
-                "has_more": has_more,
-                "next_until": next_until,
-            }
-        )
 
     # ── Train results ────────────────────────────────────────────────────
 

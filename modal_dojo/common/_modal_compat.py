@@ -14,7 +14,6 @@ back plain values or the response as-is. Callers must not import
 from __future__ import annotations
 
 import ast
-from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from types import FunctionType
 from typing import Any
@@ -41,79 +40,6 @@ def stop_app_by_id(app_id: str) -> None:
         )
 
     synchronizer.create_blocking(_stop)()
-
-
-async def open_async_client(token_id: str, token_secret: str) -> Any:
-    """Open a Modal client that lives on the caller's event loop.
-
-    Private because the public ``modal.Client`` runs its RPCs on Modal's own
-    synchronizer loop, and the log helpers below need the raw stub on the
-    loop that serves the request. Goes away with them.
-    """
-    from modal.client import _Client
-
-    return await _Client.from_credentials(token_id, token_secret)
-
-
-def to_proto_timestamp(secs: float) -> Any:
-    """Convert epoch seconds (with fractional part) to a protobuf ``Timestamp``."""
-    from google.protobuf.timestamp_pb2 import Timestamp
-
-    ts = Timestamp()
-    ts.seconds = int(secs)
-    ts.nanos = int((secs - int(secs)) * 1e9)
-    return ts
-
-
-async def fetch_app_logs(
-    client: Any,
-    *,
-    app_id: str,
-    since: float,
-    until: float,
-    limit: int,
-    search_text: str,
-) -> Any:
-    """Return the ``TaskLogsBatch`` sequence for one historical log window.
-
-    Private because the public ``App.logs.fetch()`` needs an ``App`` handle,
-    and there is no public way to build one from an app id.
-    """
-    from modal_proto import api_pb2
-
-    resp = await client.stub.AppFetchLogs(
-        api_pb2.AppFetchLogsRequest(
-            app_id=app_id,
-            since=to_proto_timestamp(since),
-            until=to_proto_timestamp(until),
-            limit=limit,
-            search_text=search_text,
-        )
-    )
-    return resp.batches
-
-
-def stream_app_logs(
-    client: Any,
-    *,
-    app_id: str,
-    last_entry_id: str,
-    timeout: float,
-) -> AsyncIterator[Any]:
-    """Open one long-poll log stream and yield its ``TaskLogsBatch`` messages.
-
-    Private for the same reason as :func:`fetch_app_logs`; the public
-    equivalent is ``App.logs.stream()``.
-    """
-    from modal_proto import api_pb2
-
-    return client.stub.AppGetLogs.unary_stream(
-        api_pb2.AppGetLogsRequest(
-            app_id=app_id,
-            timeout=timeout,
-            last_entry_id=last_entry_id,
-        )
-    )
 
 
 @dataclass(frozen=True)
