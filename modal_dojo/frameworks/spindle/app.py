@@ -20,6 +20,7 @@ def launch(recipe, *, show_output: bool = True, yes: bool = False) -> TrainingRu
     from modal_dojo.common.config import (
         CONFIG_PATH,
         get_framework_status_url,
+        has_framework_status_url_override,
         require_migrated_config,
     )
     from modal_dojo.common.ids import create_hash
@@ -35,7 +36,8 @@ def launch(recipe, *, show_output: bool = True, yes: bool = False) -> TrainingRu
     training_run_id = create_hash(
         program.model_name, "", f"SpindleRecipe:{Framework.SPINDLE.value}", "", ""
     )
-    ensure_dashboard_deployed()
+    if not has_framework_status_url_override():
+        ensure_dashboard_deployed()
     framework_status_url = get_framework_status_url() or ""
     if not framework_status_url:
         raise DojoConfigError(

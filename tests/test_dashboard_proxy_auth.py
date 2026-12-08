@@ -260,6 +260,63 @@ def test_auto_deploy_skips_when_version_is_unknown(config_path, monkeypatch):
     assert calls == []
 
 
+def test_framework_status_url_override_does_not_block_eval_dashboard(
+    config_path, monkeypatch
+):
+    monkeypatch.delenv("MODAL_DOJO_FRAMEWORK_STATUS_URL", raising=False)
+    assert not config.has_framework_status_url_override()
+
+    monkeypatch.setenv("MODAL_DOJO_FRAMEWORK_STATUS_URL", "   ")
+    assert not config.has_framework_status_url_override()
+
+    monkeypatch.setenv(
+        "MODAL_DOJO_FRAMEWORK_STATUS_URL", "https://custom-status.example/api"
+    )
+    assert config.has_framework_status_url_override()
+
+    # ensure_dashboard_deployed itself (used by offline EvalConfig.evaluate) still provisions.
+    monkeypatch.setattr(cli_setup_module, "deployed_dashboard_url", lambda: None)
+    calls = _record_setup(monkeypatch)
+    assert cli_setup_module.ensure_dashboard_deployed() == "https://dashboard.test"
+    assert calls == [{"interactive": False, "proxy_auth": ProxyAuthMode.UNSPECIFIED}]
+
+    # Training launchers (TrainConfig.launch and spindle.launch) skip dashboard provisioning.
+    class _StopLaunch(Exception):
+        pass
+
+    monkeypatch.setattr(config, "require_migrated_config", lambda: None)
+    monkeypatch.setattr(
+        cli_setup_module,
+        "ensure_dashboard_deployed",
+        lambda: pytest.fail("training launcher should skip dashboard deploy"),
+    )
+    monkeypatch.setattr(
+        config,
+        "get_framework_status_url",
+        lambda: (_ for _ in ()).throw(_StopLaunch()),
+    )
+
+    from modal_dojo.common import train as train_module
+    from modal_dojo.frameworks.spindle import app as spindle_app
+
+    monkeypatch.setattr(train_module, "validate_batch_size_inference", lambda _r: None)
+    monkeypatch.setattr(train_module, "maybe_warn_gpu_oom", lambda _r, _m: None)
+    monkeypatch.setattr(
+        train_module, "_warn_routing_replay_with_custom_rollout", lambda _r: None
+    )
+    fake_train = SimpleNamespace(
+        recipe=SimpleNamespace(),
+        model=SimpleNamespace(),
+        _generate_training_run_id=lambda: "run-1",
+    )
+    with pytest.raises(_StopLaunch):
+        train_module.TrainConfig.launch(fake_train, show_output=False)
+
+    fake_spindle = SimpleNamespace(program=SimpleNamespace(model_name="m"))
+    with pytest.raises(_StopLaunch):
+        spindle_app.launch(fake_spindle, show_output=False)
+
+
 @pytest.mark.parametrize(
     ("incoming", "deployed", "expected"),
     [
