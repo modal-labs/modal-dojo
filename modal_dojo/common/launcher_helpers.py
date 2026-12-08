@@ -655,8 +655,8 @@ async def complete_training_run(
     run_record.app_name = app_name
     run_record.source_model = payload["model_config"]
     run_record.metrics = payload["metrics"]
-    await save_train_result_blob(payload, is_async=True)
     await checkpoints_volume.commit.aio()
+    await save_train_result_blob(payload, is_async=True)
     run_record.status = (
         TrainingRunStatus.STOPPED
         if control and control.phase == "stopped"
