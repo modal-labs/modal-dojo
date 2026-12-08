@@ -65,12 +65,12 @@ def _display_status(status: str, *, has_train_result: bool) -> str:
 def _display_stage(
     status: str,
     progress: FrameworkProgress | None,
-    training_type: Literal["sft", "rl"],
+    training_type: Literal["sft", "dpo", "rl"],
 ) -> str:
     normalized = status.strip().lower()
     if not normalized:
         return ""
-    labels = _SFT_STAGE_LABELS if training_type == "sft" else _STAGE_LABELS
+    labels = _SFT_STAGE_LABELS if training_type in {"sft", "dpo"} else _STAGE_LABELS
     label = labels.get(normalized, normalized.replace("_", " ").title())
     if (
         normalized in _QUEUEABLE_STAGES
@@ -245,7 +245,7 @@ class RunSummary(BaseModel):
         "Stage",
         default="",
     )
-    training_type: Literal["sft", "rl"] = _run_list_field(
+    training_type: Literal["sft", "dpo", "rl"] = _run_list_field(
         "Type",
         default="rl",
         filterable=True,
@@ -476,9 +476,26 @@ def _train_result_summary(result: JsonDict) -> TrainResultSummary:
 
 def _framework_progress(metadata: JsonDict) -> FrameworkProgress | None:
     progress = _mapping(metadata.get("framework_progress"))
-    if not progress:
+    if not progress and not _mapping(metadata.get("quest_dpo")):
         return None
     is_active = progress.get("is_active")
+    # Older offline DPO launchers emitted phases but no progress counters.
+    # Recover only steps evidenced by saved checkpoints, never by run status.
+    dpo = _mapping(metadata.get("quest_dpo"))
+    if dpo:
+        progress = dict(progress)
+        if _optional_int(progress.get("total")) is None:
+            progress["total"] = _mapping(dpo.get("schedule")).get("steps")
+        if _optional_int(progress.get("current")) is None:
+            checkpoints = metadata.get("dpo_checkpoints")
+            steps = [
+                step
+                for checkpoint in (checkpoints if isinstance(checkpoints, list) else [])
+                if (step := _optional_int(_mapping(checkpoint).get("step"))) is not None
+                and step >= 0
+            ]
+            if steps:
+                progress["current"] = max(steps)
     return FrameworkProgress(
         current=_optional_int(progress.get("current")),
         total=(
@@ -718,8 +735,10 @@ def build_run_summary(
     framework = _text(run.get("framework")) or "(untagged)"
     framework_status = _text(run.get("framework_status"))
     framework_progress = _framework_progress(metadata)
-    training_type: Literal["sft", "rl"] = (
-        "sft"
+    training_type: Literal["sft", "dpo", "rl"] = (
+        "dpo"
+        if config.get("training_type") == "dpo" or _mapping(metadata.get("quest_dpo"))
+        else "sft"
         if _text(_mapping(config.get("recipe")).get("loss_type")) == "sft_loss"
         else "rl"
     )

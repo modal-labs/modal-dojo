@@ -584,3 +584,71 @@ def test_batch_size_inference_hides_result_until_settled():
     assert summary.batch_size_inference.floor == 1
 
     assert build_run_summary(_run(metadata={})).batch_size_inference is None
+
+
+def test_offline_dpo_summary_recovers_historical_checkpoint_progress():
+    summary = build_run_summary(
+        {
+            "status": "completed",
+            "framework_status": "checkpoint_save",
+            "metadata": {
+                "framework_progress": {"phase": "checkpoint_save", "updated_at": 123},
+                "quest_dpo": {"schedule": {"steps": 1}},
+                "dpo_checkpoints": [
+                    {"step": 1, "state_path": "tinker://model/weights/step-00001"}
+                ],
+            },
+        }
+    )
+    assert summary.training_type == "dpo"
+    assert summary.framework_progress.current == 1
+    assert summary.framework_progress.total == 1
+    assert summary.framework_progress.updated_at == 123
+
+
+def test_offline_dpo_does_not_infer_completion_from_status():
+    summary = build_run_summary(
+        {
+            "status": "completed",
+            "metadata": {"quest_dpo": {"schedule": {"steps": 10}}},
+        }
+    )
+    assert summary.framework_progress.current is None
+    assert summary.framework_progress.total == 10
+    assert summary.training_type == "dpo"
+
+
+def test_offline_dpo_prefers_live_progress_and_supports_explicit_type():
+    summary = build_run_summary(
+        {
+            "config": {"training_type": "dpo"},
+            "metadata": {
+                "framework_progress": {"current": 3, "total": 10},
+                "quest_dpo": {"schedule": {"steps": 5}},
+                "dpo_checkpoints": [{"step": 1}],
+            },
+        }
+    )
+    assert summary.framework_progress.current == 3
+    assert summary.framework_progress.total == 10
+    assert (
+        build_run_summary({"config": {"training_type": "dpo"}}).training_type == "dpo"
+    )
+
+
+def test_offline_dpo_ignores_malformed_checkpoint_steps():
+    summary = build_run_summary(
+        {
+            "metadata": {
+                "quest_dpo": {"schedule": {"steps": 5}},
+                "dpo_checkpoints": [
+                    None,
+                    {"step": "invalid"},
+                    {"step": -1},
+                    {"step": 1.5},
+                    {"step": 2},
+                ],
+            },
+        }
+    )
+    assert summary.framework_progress.current == 2

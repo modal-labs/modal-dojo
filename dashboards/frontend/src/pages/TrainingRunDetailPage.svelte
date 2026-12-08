@@ -212,7 +212,7 @@
   // Active tab: "summary" | "rollouts" | "logs". One-way sync with the URL:
   // init/popstate/runId read URL → activeTab; selectTab writes pushState.
   let activeTab = $state(/** @type {TabId} */ (DEFAULT_TAB));
-  let isSftRun = $derived(run?.training_type === "sft");
+  let isOfflineRun = $derived(["sft", "dpo"].includes(run?.training_type));
 
   function selectTab(tab) {
     const next = DETAIL_TABS.has(tab) ? /** @type {TabId} */ (tab) : DEFAULT_TAB;
@@ -261,7 +261,7 @@
   });
 
   $effect(() => {
-    if (!isSftRun || activeTab !== "rollouts") return;
+    if (!isOfflineRun || activeTab !== "rollouts") return;
     activeTab = DEFAULT_TAB;
     if (!embedded) history.replaceState({}, "", urlForTab(DEFAULT_TAB));
   });
@@ -773,13 +773,13 @@
     const id = runId;
     if (!id || runMissing || activeTab !== "summary") return;
 
-    const load = isSftRun ? loadLoss : loadAdvantages;
+    const load = isOfflineRun ? loadLoss : loadAdvantages;
     const controller = new AbortController();
     let finalLoadDone = false;
     let inFlight = false;
     const poll = async () => {
       const status = String(run?.status || "").toLowerCase();
-      const final = status && status !== "running" && !(isSftRun && lossStale);
+      const final = status && status !== "running" && !(isOfflineRun && lossStale);
       if (inFlight || (final && finalLoadDone)) return;
       inFlight = true;
       const ok = await load(controller.signal);
@@ -803,7 +803,7 @@
     if (!id || runMissing || (tab !== "summary" && tab !== "rollouts")) return;
 
     const controller = new AbortController();
-    if (!isSftRun) {
+    if (!isOfflineRun) {
       rolloutsLoading = true;
       void loadRollouts(controller.signal);
     }
@@ -820,7 +820,7 @@
           timingStaleFailures >= MAX_TERMINAL_TIMING_STALE_READS)
       )
         return;
-      if (!isSftRun && (!status || status === "running")) {
+      if (!isOfflineRun && (!status || status === "running")) {
         void loadRollouts(controller.signal);
       }
       void loadTimings(controller.signal);
@@ -1818,7 +1818,7 @@
       tabs={[
         { value: "summary", label: "Summary" },
         { value: "metrics", label: "Metrics" },
-        ...(isSftRun
+        ...(isOfflineRun
           ? []
           : [{ value: "rollouts", label: "Rollouts", count: rolloutSummaries.length || undefined }]),
         { value: "logs", label: "Logs" },
@@ -1834,7 +1834,7 @@
               <pre class="[border:1px_solid_color-mix(in_srgb,var(--red,#f87171)_45%,transparent)] rounded-[8px] bg-[color-mix(in_srgb,var(--red,#f87171)_12%,transparent)] text-(--red,#f87171) [font-family:var(--font-mono)] text-[12px] leading-[17px] m-0 max-h-[320px] overflow-auto p-[12px_14px] whitespace-pre-wrap [word-break:break-word]">{run.error_message}</pre>
             </div>
           {/if}
-          {#if showTimingSection || (isSftRun ? lossPoints?.length : rolloutSummaries.length)}
+          {#if showTimingSection || (isOfflineRun ? lossPoints?.length : rolloutSummaries.length)}
             <div class="chart-range-bar">
               <div class="chart-range-dropdown">
                 <MetricsRangeDropdown
@@ -1884,7 +1884,7 @@
                 {attemptMarkers}
                 timeRange={chartRange.entireRun ? null : chartRange}
                 onChangeTimeRange={setChartRange}
-                showOpenRollout={!isSftRun}
+                showOpenRollout={!isOfflineRun}
                 trainingType={run?.training_type}
                 onOpenRollout={(id) => {
                   selectTab("rollouts");
@@ -1894,7 +1894,7 @@
               {/if}
             </div>
           {/if}
-          {#if !isSftRun}
+          {#if !isOfflineRun}
           {#if rolloutsLoading && !rolloutSummaries.length}
             <div class="rollout-chart">
               <ChartSkeleton variant="line" height={140} showTitle />
