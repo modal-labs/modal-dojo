@@ -361,17 +361,14 @@ def _preflight_wandb(wandb_cfg: WandbConfig) -> str:
 
 
 def _effective_ref_load(slime: SlimeRecipe) -> str:
-    """Return ``ref_load`` with the same ``extra_config`` precedence as flag emission."""
+    """Return ``ref_load`` with ``extra_config`` override precedence."""
     hatch = slime._escape_hatch_values()
     if "ref_load" in hatch:
         return str(hatch["ref_load"] or "")
     return str(slime.ref_load or "")
 
 
-def _is_trained_reference_checkpoint(
-    checkpoint: Checkpoint | None, save_path: str
-) -> bool:
-    """Return True when ``save_path`` is the parent of a user-selected Megatron checkpoint."""
+def _is_selected_megatron_parent(checkpoint: Checkpoint | None, save_path: str) -> bool:
     return (
         checkpoint is not None
         and checkpoint.checkpoint_type == CheckpointType.megatron
@@ -379,24 +376,88 @@ def _is_trained_reference_checkpoint(
     )
 
 
-def _is_unmanaged_reference_checkpoint(
-    save_path: str, *, explicit_ref_load: bool
+def _is_user_managed_reference(
+    save_path: str,
+    *,
+    explicit_ref_load: bool,
+    checkpoint: Checkpoint | None = None,
 ) -> bool:
-    """Return True when ``save_path`` is a user-supplied complete Megatron checkpoint.
+    """Return True when ``save_path`` is an existing user-supplied reference Dojo does not own.
 
-    Dojo-managed HF conversion caches either use the auto-defaulted ``ref_load``
-    or carry ``.conversion_config.json`` written by ``convert_checkpoint``. A
-    user-supplied directory with a complete torch_dist checkpoint and no
-    conversion metadata is a trained reference checkpoint and must not be wiped.
+    Dojo only owns auto-defaulted ``ref_load`` caches, paths that do not exist
+    yet, and directories carrying ``.conversion_config.json`` written by
+    ``convert_checkpoint``. Any other existing ``ref_load`` (or the parent of a
+    selected Megatron checkpoint) belongs to the user and must never be deleted.
     """
+    if _is_selected_megatron_parent(checkpoint, save_path):
+        return True
     return (
         explicit_ref_load
-        and os.path.isdir(save_path)
+        and os.path.exists(save_path)
         and not os.path.isfile(os.path.join(save_path, _CONVERSION_CONFIG_FILE))
-        and has_torch_dist_checkpoint(
-            save_path, is_complete=is_complete_torch_dist_checkpoint_dir
-        )
     )
+
+
+def _validate_user_reference_checkpoint(
+    save_path: str,
+    *,
+    checkpoint: Checkpoint | None = None,
+    ref_ckpt_step: Any = None,
+) -> str:
+    """Validate an existing user-supplied Megatron reference without deleting it."""
+    if not os.path.isdir(save_path):
+        raise ValueError(
+            f"Selected reference checkpoint is not a directory: {save_path}"
+        )
+    if ref_ckpt_step is not None:
+        if (
+            isinstance(ref_ckpt_step, bool)
+            or not isinstance(ref_ckpt_step, int)
+            or ref_ckpt_step < 0
+        ):
+            raise ValueError(f"Invalid ref_ckpt_step: {ref_ckpt_step!r}")
+        target = os.path.join(save_path, f"iter_{ref_ckpt_step:07d}")
+        if not is_complete_torch_dist_checkpoint_dir(target):
+            raise ValueError(f"Selected reference checkpoint is incomplete: {target}")
+        return target
+    if is_complete_torch_dist_checkpoint_dir(save_path):
+        return save_path
+    if _is_selected_megatron_parent(checkpoint, save_path):
+        assert checkpoint is not None
+        if not is_complete_torch_dist_checkpoint_dir(checkpoint.path):
+            raise ValueError(
+                f"Selected reference checkpoint is incomplete: {checkpoint.path}"
+            )
+        return checkpoint.path
+    if has_torch_dist_checkpoint(
+        save_path, is_complete=is_complete_torch_dist_checkpoint_dir
+    ):
+        return save_path
+    raise ValueError(
+        f"Reference checkpoint at {save_path} is incomplete and has no conversion "
+        "metadata; refusing to delete a user-provided directory."
+    )
+
+
+def _resolve_ref_load_defaults(slime: SlimeRecipe, model: ModelConfig | None) -> bool:
+    """Apply default non-bridge ``ref_load`` when unspecified; return whether user set it."""
+    explicit = bool(_effective_ref_load(slime))
+    if (
+        not explicit
+        and isinstance(slime.extra_config, dict)
+        and "ref_load" in slime.extra_config
+    ):
+        cleaned = {k: v for k, v in slime.extra_config.items() if k != "ref_load"}
+        object.__setattr__(slime, "extra_config", cleaned or None)
+        if slime.ref_load:
+            object.__setattr__(slime, "ref_load", "")
+    if model and getattr(slime, "megatron_to_hf_mode", "") != "bridge" and not explicit:
+        # Non-bridge: pre-convert HF -> torch_dist (convert_checkpoint) and load that as the
+        # reference checkpoint. In bridge mode we instead load the HF weights directly via
+        # AutoBridge; ref_load is set to the local HF snapshot dir at train time.
+        slug = model.model_name.replace("/", "--")
+        object.__setattr__(slime, "ref_load", f"/checkpoints/torch_dist/{slug}-v31")
+    return explicit
 
 
 def _pin_trained_reference_step(
@@ -405,7 +466,7 @@ def _pin_trained_reference_step(
     """Pin Slime's ``ref_ckpt_step`` when a selected Megatron checkpoint is used as ``ref_load``
     and no explicit ``ref_ckpt_step`` is configured."""
     ref_load = _effective_ref_load(slime)
-    if not ref_load or not _is_trained_reference_checkpoint(checkpoint, ref_load):
+    if not ref_load or not _is_selected_megatron_parent(checkpoint, ref_load):
         return
     extra = dict(slime.extra_config or {})
     if extra.get("ref_ckpt_step") is not None:
@@ -458,17 +519,7 @@ def build_slime_app(
                 f"use_dynamic_batch_size={slime.use_dynamic_batch_size}."
             )
 
-    _explicit_ref_load = bool(_effective_ref_load(slime))
-    if (
-        model
-        and getattr(slime, "megatron_to_hf_mode", "") != "bridge"
-        and not _explicit_ref_load
-    ):
-        # Non-bridge: pre-convert HF -> torch_dist (convert_checkpoint) and load that as the
-        # reference checkpoint. In bridge mode we instead load the HF weights directly via
-        # AutoBridge; ref_load is set to the local HF snapshot dir at train time.
-        slug = model.model_name.replace("/", "--")
-        object.__setattr__(slime, "ref_load", f"/checkpoints/torch_dist/{slug}-v31")
+    _explicit_ref_load = _resolve_ref_load_defaults(slime, model)
     _pin_trained_reference_step(slime, checkpoint)
 
     # ── GDN compatibility ─────────────────────────────────────────────────
@@ -668,28 +719,15 @@ def build_slime_app(
         checkpoints_volume.reload()
 
         save_path = _effective_ref_load(slime)
-        if _is_trained_reference_checkpoint(checkpoint, save_path):
-            # A trained policy deliberately used as the KL reference is not an
-            # HF conversion cache; never delete it for missing conversion metadata.
-            assert checkpoint is not None
-            ref_ckpt_step = slime._escape_hatch_values().get("ref_ckpt_step")
-            ref_path = (
-                os.path.join(save_path, f"iter_{ref_ckpt_step:07d}")
-                if isinstance(ref_ckpt_step, int)
-                and not isinstance(ref_ckpt_step, bool)
-                else checkpoint.path
-            )
-            if not is_complete_torch_dist_checkpoint_dir(ref_path):
-                raise ValueError(
-                    f"Selected reference checkpoint is incomplete: {ref_path}"
-                )
-            print(f"Using selected trained reference checkpoint at {ref_path}.")
-            flush_status_reporter(timeout_seconds=2.0)
-            return None
-        if _is_unmanaged_reference_checkpoint(
-            save_path, explicit_ref_load=_explicit_ref_load
+        if _is_user_managed_reference(
+            save_path, explicit_ref_load=_explicit_ref_load, checkpoint=checkpoint
         ):
-            print(f"Using existing user-provided reference checkpoint at {save_path}.")
+            ref_path = _validate_user_reference_checkpoint(
+                save_path,
+                checkpoint=checkpoint,
+                ref_ckpt_step=slime._escape_hatch_values().get("ref_ckpt_step"),
+            )
+            print(f"Using user-provided reference checkpoint at {ref_path}.")
             flush_status_reporter(timeout_seconds=2.0)
             return None
         current_config = _build_conversion_config(slime, model=model)
@@ -989,7 +1027,7 @@ def build_slime_app(
                     if (
                         resume_checkpoint is None
                         and slime.megatron_to_hf_mode == "bridge"
-                        and not slime.ref_load
+                        and not _effective_ref_load(slime)
                         and _hf_ref
                     ):
                         object.__setattr__(slime, "ref_load", _hf_ref)

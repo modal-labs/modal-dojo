@@ -350,26 +350,32 @@ def test_latest_checkpoint_sees_location_written_after_launch(
 
 
 def test_slime_protects_trained_megatron_reference_checkpoint(tmp_path) -> None:
+    from types import SimpleNamespace
+
     from modal_dojo.frameworks.slime.launcher import (
         _CONVERSION_CONFIG_FILE,
-        _is_trained_reference_checkpoint,
-        _is_unmanaged_reference_checkpoint,
+        _effective_ref_load,
+        _is_user_managed_reference,
         _pin_trained_reference_step,
+        _resolve_ref_load_defaults,
+        _validate_user_reference_checkpoint,
     )
     from modal_dojo.train_recipes.slime_recipe import SlimeRecipe
 
-    megatron = _megatron_checkpoint()
-    assert _is_trained_reference_checkpoint(megatron, "/checkpoints/run")
-    assert not _is_trained_reference_checkpoint(megatron, "/checkpoints/other")
-    hf = Checkpoint(
-        checkpoint_type=CheckpointType.hf,
-        name="step_10",
-        path="/checkpoints/run/step_10",
-        timestamp=1.0,
+    # Empty extra_config["ref_load"] clears ref_load and is stripped when auto-defaulting
+    # so _emit_fields does not mask the generated ref_load with "".
+    cleared = SlimeRecipe(
+        ref_load="/checkpoints/default", extra_config={"ref_load": ""}
     )
-    assert not _is_trained_reference_checkpoint(hf, "/checkpoints/run")
+    assert _effective_ref_load(cleared) == ""
+    assert not _resolve_ref_load_defaults(
+        cleared, SimpleNamespace(model_name="Qwen/Qwen3-8B")
+    )
+    assert _effective_ref_load(cleared) == "/checkpoints/torch_dist/Qwen--Qwen3-8B-v31"
+    assert cleared.extra_config is None
+    assert "--ref-load" in cleared.cli_args()
 
-    # Selected older iteration pins ref_ckpt_step even when tracker points newer.
+    # Selected older iteration pins ref_ckpt_step when unspecified.
     older = Checkpoint(
         checkpoint_type=CheckpointType.megatron,
         name="iter_0000010",
@@ -380,7 +386,7 @@ def test_slime_protects_trained_megatron_reference_checkpoint(tmp_path) -> None:
     _pin_trained_reference_step(recipe, older)
     assert recipe.extra_config == {"ref_ckpt_step": 10}
 
-    # Explicit ref_ckpt_step is preserved (e.g. actor at iter 20, KL ref at iter 10).
+    # Explicit ref_ckpt_step is preserved (e.g. actor at iter 10, KL ref at iter 20).
     explicit_ref = SlimeRecipe(
         ref_load="/checkpoints/run", extra_config={"ref_ckpt_step": 20}
     )
@@ -395,20 +401,33 @@ def test_slime_protects_trained_megatron_reference_checkpoint(tmp_path) -> None:
     _pin_trained_reference_step(redirected, older)
     assert redirected.extra_config == {"ref_load": "/checkpoints/reference"}
 
-    other = SlimeRecipe(ref_load="/checkpoints/other")
-    _pin_trained_reference_step(other, older)
-    assert other.extra_config is None
-
-    # Reference-only complete torch_dist dir (checkpoint=None) is protected when
-    # user-supplied and lacking conversion metadata, but managed caches are not.
+    # Ownership & validation: existing explicit ref_load without conversion metadata
+    # is never treated as a Dojo-owned conversion cache (direct iter path, root with
+    # stale/incomplete newer tracker, or incomplete user dir failing closed).
     ref_dir = tmp_path / "trained_ref"
-    iter_dir = ref_dir / "iter_0000020"
-    iter_dir.mkdir(parents=True)
+    iter10 = ref_dir / "iter_0000010"
+    iter20 = ref_dir / "iter_0000020"
+    iter10.mkdir(parents=True)
+    iter20.mkdir(parents=True)
     (ref_dir / "latest_checkpointed_iteration.txt").write_text("20")
-    (iter_dir / ".metadata").write_bytes(b"ok")
-    (iter_dir / "__0_0.distcp").write_bytes(b"ok")
+    (iter10 / ".metadata").write_bytes(b"ok")
+    (iter10 / "__0_0.distcp").write_bytes(b"ok")
 
-    assert _is_unmanaged_reference_checkpoint(str(ref_dir), explicit_ref_load=True)
-    assert not _is_unmanaged_reference_checkpoint(str(ref_dir), explicit_ref_load=False)
+    # Direct iteration directory (extra_config["ref_load"] == iter_0000010).
+    assert _is_user_managed_reference(str(iter10), explicit_ref_load=True)
+    assert _validate_user_reference_checkpoint(str(iter10)) == str(iter10)
+
+    # Root whose tracker points at incomplete iter 20 still validates explicit step 10.
+    assert _is_user_managed_reference(str(ref_dir), explicit_ref_load=True)
+    assert _validate_user_reference_checkpoint(str(ref_dir), ref_ckpt_step=10) == str(
+        iter10
+    )
+
+    # Incomplete user dir fails closed (never falls through to cache deletion).
+    with pytest.raises(ValueError, match="incomplete"):
+        _validate_user_reference_checkpoint(str(iter20))
+
+    # Dojo-managed caches (auto-defaulted or carrying .conversion_config.json) are owned by Dojo.
+    assert not _is_user_managed_reference(str(ref_dir), explicit_ref_load=False)
     (ref_dir / _CONVERSION_CONFIG_FILE).write_text("{}")
-    assert not _is_unmanaged_reference_checkpoint(str(ref_dir), explicit_ref_load=True)
+    assert not _is_user_managed_reference(str(ref_dir), explicit_ref_load=True)
