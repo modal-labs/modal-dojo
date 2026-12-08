@@ -301,10 +301,11 @@ class CustomDeployment(BaseModel):
         default_slug = (
             default_name_src.rstrip("/").split("/")[-1].replace("_", "-").lower()
         )
-        if app_name is None and adapter_path is not None:
+        if app_name is None and adapter_path is not None and checkpoint is not None:
             # One app per adapter, so serving a checkpoint never replaces the base
             # model's deployment or another checkpoint's.
-            digest = hashlib.sha256(adapter_path.encode()).hexdigest()[:8]
+            adapter_identity = f"{checkpoint.checkpoints_volume_name}:{adapter_path}"
+            digest = hashlib.sha256(adapter_identity.encode()).hexdigest()[:8]
             app_name = f"{default_slug}-{digest}-serve"
         app_name = app_name or f"{default_slug}-serve"
         served_model_name = served_model_name or default_slug
