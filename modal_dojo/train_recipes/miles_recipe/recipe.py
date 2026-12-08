@@ -288,6 +288,12 @@ class MilesRecipe(BaseTrainRecipe):
             ``qwen3``, and ``distill_qwen`` (upstream default ``qwen``).
             Emitted only under ``sft_loss`` when not the default. Miles has
             no ``qwen3_5`` mask; presets that need it raise under SFT.
+            Use ``pretokenized`` to replay every row's ``metadata.input_ids``
+            and equally long binary ``metadata.loss_mask`` without a tokenizer.
+            The first mask entry must be 0 and at least one must be 1.
+            This also works for models without native Miles loss masks.
+            For example, a row can be ``{"metadata": {"input_ids": [5, 6, 7],
+            "loss_mask": [0, 1, 1]}}``; no prompt or label text is needed.
         num_epoch:
             Passes over the dataset. Replaces ``num_rollout`` when set.
         use_tis:
@@ -613,7 +619,7 @@ class MilesRecipe(BaseTrainRecipe):
     entropy_coef: float = 0.0
     calculate_per_token_loss: bool = False
     loss_type: Literal["policy_loss", "sft_loss"] = "policy_loss"
-    loss_mask_type: Literal["qwen", "qwen3", "distill_qwen"] = "qwen"
+    loss_mask_type: Literal["qwen", "qwen3", "distill_qwen", "pretokenized"] = "qwen"
     use_tis: bool = False
 
     # ── Dynamic sampling (DAPO) ────────────────────────────────────────────
@@ -781,6 +787,11 @@ class MilesRecipe(BaseTrainRecipe):
         """Derive trainer-only SFT settings without changing the RL preset."""
         cfg = dict(super()._escape_hatch_values())
         if self.loss_type == "sft_loss":
+            if cfg.get("loss_mask_type", self.loss_mask_type) == "pretokenized":
+                cfg["modal_dojo_sft_pretokenized"] = True
+                # Miles only accepts its native mask names. The replay callback
+                # uses the supplied mask instead, so omit this YAML override.
+                cfg.pop("loss_mask_type", None)
             # Static replay has no sampled logprobs, rewards, or routed experts.
             cfg.update(
                 use_rollout_logprobs=False,
@@ -1016,6 +1027,7 @@ class MilesRecipe(BaseTrainRecipe):
                 )
             )
         overrides = self._escape_hatch_values()
+        pretokenized = overrides.get("modal_dojo_sft_pretokenized", False)
         custom_rollout = overrides.get("rollout_function_path") or overrides.get(
             "rollout_function", fields.get("rollout_function")
         )
@@ -1023,6 +1035,7 @@ class MilesRecipe(BaseTrainRecipe):
             self.loss_type == "sft_loss"
             and not self.sft_supported
             and not custom_rollout
+            and not pretokenized
         ):
             raise DojoConfigError(
                 f"{type(self).__name__} requires loss_mask_type='qwen3_5' for "
@@ -1034,12 +1047,18 @@ class MilesRecipe(BaseTrainRecipe):
             overrides,
             sft_rollout_function=(
                 self._path_or_callable_path(custom_rollout)
-                or "miles.rollout.sft_rollout.generate_rollout"
+                or (
+                    "modal_dojo.frameworks.miles.sft_rollout.generate_rollout"
+                    if pretokenized
+                    else "miles.rollout.sft_rollout.generate_rollout"
+                )
             ),
         )
         if self.metrics is not None:
             fields.update(self._metrics_to_fields(self.metrics))
         out = self._emit_fields(fields)
+        if pretokenized:
+            out.pop("loss_mask_type", None)
         overrides = self._escape_hatch_values()
         if self._uses_sglang_1_image():
             if "rollout_max_context_len" in out and "max_seq_len" not in overrides:

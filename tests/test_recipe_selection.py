@@ -327,6 +327,33 @@ def test_miles_qwen35_sft_allows_harness_token_replay() -> None:
     assert recipe._fields()["rollout_function_path"] == recipe.rollout_function
 
 
+@pytest.mark.parametrize("inline_override", [False, True])
+def test_miles_pretokenized_mode_survives_materialization(tmp_path, inline_override):
+    import yaml
+
+    kwargs = (
+        {"extra_config": {"loss_mask_type": "pretokenized"}}
+        if inline_override
+        else {"loss_mask_type": "pretokenized"}
+    )
+    recipe = Qwen3_5_4B_Miles_Recipe(loss_type="sft_loss", **kwargs)
+    for materialized in (False, True):
+        if materialized:
+            prepare_launch_config(
+                recipe, None, str(tmp_path), yaml_config_fields=("extra_config",)
+            )
+            with open(recipe.extra_config) as stream:
+                assert "loss_mask_type" not in yaml.safe_load(stream)
+        args = recipe.cli_args()
+        assert "--loss-mask-type" not in args
+        assert "--apply-chat-template" not in args
+        assert (
+            args[args.index("--rollout-function-path") + 1]
+            == "modal_dojo.frameworks.miles.sft_rollout.generate_rollout"
+        )
+        assert recipe._escape_hatch_values()["modal_dojo_sft_pretokenized"] is True
+
+
 @pytest.mark.parametrize("inline_config", [False, True])
 def test_miles_sft_materializes_trainer_only_settings(tmp_path, inline_config) -> None:
     import yaml

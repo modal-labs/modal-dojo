@@ -128,8 +128,18 @@ class DatasetConfig(ABC):
 
 
 class _SftDataset(DatasetConfig):
-    def __init__(self, inner: DatasetConfig) -> None:
-        if isinstance(inner, HuggingFaceDataset) and inner.input_format == "raw":
+    def __init__(
+        self,
+        inner: DatasetConfig,
+        *,
+        pretokenized: bool = False,
+        metadata_key: str = "metadata",
+    ) -> None:
+        if (
+            isinstance(inner, HuggingFaceDataset)
+            and inner.input_format == "raw"
+            and not pretokenized
+        ):
             raise DojoConfigError(
                 "input_format='raw' is not supported with loss_type='sft_loss'"
             )
@@ -138,6 +148,8 @@ class _SftDataset(DatasetConfig):
                 "HarborDataset is not supported with loss_type='sft_loss'"
             )
         self._inner = inner
+        self._pretokenized = pretokenized
+        self._metadata_key = metadata_key
 
     def __getattr__(self, name: str) -> Any:
         if name == "_inner":
@@ -146,6 +158,8 @@ class _SftDataset(DatasetConfig):
 
     def cache_key(self) -> str | None:
         key = self._inner.cache_key()
+        if key is not None and self._pretokenized:
+            return f"{key}:sft-replay-v1:{self._metadata_key}"
         return None if key is None else f"{key}:sft"
 
     def input_key(self) -> str:
@@ -156,7 +170,18 @@ class _SftDataset(DatasetConfig):
 
     def rows(self) -> Iterable[DatasetRow]:
         input_key, label_key = self._inner.input_key(), self._inner.label_key()
-        for row in self._inner.rows():
+        for index, row in enumerate(self._inner.rows()):
+            if self._pretokenized:
+                from modal_dojo.common.sft_replay import validate_pretokenized
+
+                try:
+                    validate_pretokenized(row.get(self._metadata_key))
+                except DojoConfigError as exc:
+                    raise DojoConfigError(f"SFT row {index}: {exc}") from exc
+                # Miles' processors need a nonempty conversation even though
+                # replay uses only the token metadata, with chat templating off.
+                yield {**row, input_key: [{"role": "user", "content": ""}]}
+                continue
             messages = row.get(input_key)
             if messages is None:
                 raise DojoConfigError(
