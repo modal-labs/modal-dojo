@@ -124,6 +124,16 @@ def serve():
             location += f"?{query}"
         return RedirectResponse(url=location, status_code=301)
 
+    @web.middleware("http")
+    async def reject_unsafe_path(request: Request, call_next):
+        paths = (request.url.path, request.scope["path"])
+        if any(
+            p.startswith(("//", "/\\")) or any(ord(ch) < 0x20 for ch in p)
+            for p in paths
+        ):
+            return Response(status_code=404)
+        return await call_next(request)
+
     web.mount("/", StaticFiles(directory=REMOTE_DIST, html=True), name="static")
 
     return web
