@@ -154,7 +154,7 @@ Keep checking every active run until it reaches a terminal state or a deliberate
 stop decision. Record the launch time, last progress time, current phase, and
 observed step duration. If startup or a step takes materially longer than the
 run's prior timings or the expected window, inspect `run get --verbose` and
-the Modal app logs immediately. Diagnose and fix an authorized bottleneck instead of
+`modal app logs <app-id>` immediately. Diagnose and fix an authorized bottleneck instead of
 continuing to wait without a new progress signal.
 
 Report the run ID, checkpoint, early-versus-late reward, task-specific success
