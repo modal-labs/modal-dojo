@@ -1,5 +1,4 @@
 <script>
-  import { readFrameworkProgress, progressLabel } from "../lib/frameworkProgress.js";
   import { ExternalLink, Maximize2, PanelRightClose } from "lucide-svelte";
   import Drawer from "../components/Drawer.svelte";
   import FilterBar from "../components/FilterBar.svelte";
@@ -156,7 +155,27 @@
     onCloseDrawer();
   }
 
-  const frameworkProgress = readFrameworkProgress;
+  function frameworkProgress(run) {
+    const progress = run?.framework_progress;
+    if (!progress || typeof progress !== "object") return null;
+    const current = Number(progress.current);
+    const total = Number(progress.total);
+    if (!Number.isFinite(current) || !Number.isFinite(total) || total <= 0) {
+      return null;
+    }
+    return {
+      current: Math.max(0, Math.min(current, total)),
+      total,
+      unit: progress.unit || "step",
+    };
+  }
+
+  function progressLabel(progress) {
+    if (!progress) return "";
+    const unit = String(progress.unit || "step");
+    const label = unit.charAt(0).toUpperCase() + unit.slice(1);
+    return `${label} ${progress.current} / ${progress.total}`;
+  }
 
   function resumeBadge(run) {
     const state = run?.resume_state;

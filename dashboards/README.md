@@ -67,38 +67,3 @@ receives its props over `postMessage` and cannot use the dashboard's
 credentials. The built-in viewer remains the fallback when no run-scoped
 component is available (or compilation fails). If several names are attached
 for the same component type, the most recently attached one is used.
-
-## Custom training program reporting
-
-Spindle and custom `TinkerProgram` runs default to a scalar-metrics summary.
-Metric names are unrestricted: a program does not need to emit `train/loss`
-or use a particular training algorithm. Programs with recorded rollout
-samples default to the rollout summary. The cookbook RL adapter declares
-`training_type="rl"` and keeps the rollout view; existing SFT runs keep their
-loss summary.
-
-Any launcher can select a summary explicitly through the persisted run config:
-`config["reporting"] = {"summary": "metrics"}`. Supported values are `metrics`,
-`rollouts`, and `loss` (the latter charts `train/loss`). This display setting is
-independent of the training algorithm and does not discard recorded rollouts.
-
-Custom Spindle programs report progress with `ctx.report_progress(current,
-total=None)`, where `current` is the number of successfully completed training
-steps. For example:
-
-```python
-ctx.report_progress(0, total=steps)
-for step in range(steps):
-    with ctx.phase("train", step):
-        metrics = await train_step(client)
-    ctx.report_progress(step + 1, total=steps)
-    ctx.log_metrics(step, **metrics)
-```
-
-Metric log indices, evaluations and checkpoint names do not imply completed
-training steps. Omit `total` for an unknown horizon; the dashboard then shows
-only the completed count. Other launchers can use the same framework-status
-API with `progress_current`, `progress_total`, and `progress_unit="step"`.
-These values are persisted in `metadata.framework_progress`. Historical runs
-without those counters remain unknown until their producer backfills that
-standard metadata; the dashboard does not parse algorithm-private schemas.

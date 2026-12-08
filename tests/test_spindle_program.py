@@ -34,7 +34,6 @@ def test_custom_program_uses_backend_requirements_and_no_implicit_retries(monkey
     run = new_training_run(program, "run-test", "/checkpoints/run-test")
     assert run.source_model["model_name"] == MODEL
     assert "program" in run.config["recipe"]
-    assert run.config["training_type"] == "custom"
     assert SpindleRecipe(program, max_retries=2).max_retries == 2
 
     class SynchronousProgram:

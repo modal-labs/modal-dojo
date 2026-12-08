@@ -65,7 +65,7 @@ def _display_status(status: str, *, has_train_result: bool) -> str:
 def _display_stage(
     status: str,
     progress: FrameworkProgress | None,
-    training_type: Literal["sft", "rl", "custom"],
+    training_type: Literal["sft", "rl"],
 ) -> str:
     normalized = status.strip().lower()
     if not normalized:
@@ -245,12 +245,11 @@ class RunSummary(BaseModel):
         "Stage",
         default="",
     )
-    training_type: Literal["sft", "rl", "custom"] = _run_list_field(
+    training_type: Literal["sft", "rl"] = _run_list_field(
         "Type",
         default="rl",
         filterable=True,
     )
-    summary_view: Literal["metrics", "rollouts", "loss"] = "rollouts"
     framework: str = ""
     framework_status: str = ""
     framework_progress: FrameworkProgress | None = None
@@ -719,28 +718,10 @@ def build_run_summary(
     framework = _text(run.get("framework")) or "(untagged)"
     framework_status = _text(run.get("framework_status"))
     framework_progress = _framework_progress(metadata)
-    recipe = _mapping(config.get("recipe"))
-    declared_type = config.get("training_type")
-    training_type: Literal["sft", "rl", "custom"] = (
-        cast(Literal["sft", "rl", "custom"], declared_type)
-        if declared_type in ("sft", "rl", "custom")
-        else "sft"
-        if _text(recipe.get("loss_type")) == "sft_loss"
-        else "custom"
-        if framework == "spindle" or recipe.get("program")
+    training_type: Literal["sft", "rl"] = (
+        "sft"
+        if _text(_mapping(config.get("recipe")).get("loss_type")) == "sft_loss"
         else "rl"
-    )
-    # Rendering is a reporting capability, not an algorithm classification.
-    # Programs can log arbitrary scalars, rollout samples, or both.
-    requested_view = _mapping(config.get("reporting")).get("summary")
-    summary_view: Literal["metrics", "rollouts", "loss"] = (
-        cast(Literal["metrics", "rollouts", "loss"], requested_view)
-        if requested_view in ("metrics", "rollouts", "loss")
-        else "loss"
-        if training_type == "sft"
-        else "rollouts"
-        if _latest_rollout(metadata) is not None or training_type == "rl"
-        else "metrics"
     )
     return RunSummary(
         training_run_id=training_run_id,
@@ -761,7 +742,6 @@ def build_run_summary(
         dataset=config_dataset,
         recipe=framework,
         training_type=training_type,
-        summary_view=summary_view,
         group_id=group_id,
         group_tags=_group_tags(metadata, group_id),
         modal_app_id=modal_app_id,

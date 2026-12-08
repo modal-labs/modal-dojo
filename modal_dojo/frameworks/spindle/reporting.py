@@ -90,11 +90,7 @@ def new_training_run(program, training_run_id, log_dir):
         training_run_id=training_run_id,
         framework=Framework.SPINDLE,
         framework_status=SpindleStatus.INITIALIZING,
-        config={
-            "model": {"model_name": program.model_name},
-            "training_type": "rl" if isinstance(program, CookbookRL) else "custom",
-            **summary,
-        },
+        config={"model": {"model_name": program.model_name}, **summary},
         source_model={"model_name": program.model_name},
         created_at=now,
         started_at=now,

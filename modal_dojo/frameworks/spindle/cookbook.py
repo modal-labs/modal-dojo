@@ -211,12 +211,11 @@ class _Reporter:
         self.phase(
             self.run.framework_status,
             is_active=True,
-            rollout_id=step,
-        )
-        self.ctx.report_progress(
-            step + 1,
+            progress_current=step + 1,
             # tinker-cookbook stops at max_steps or when the dataset runs out.
-            total=round((step + 1) / metrics["progress/done_frac"]),
+            progress_total=round((step + 1) / metrics["progress/done_frac"]),
+            progress_unit="step",
+            rollout_id=step,
         )
 
     def report_timing(self, step, window):

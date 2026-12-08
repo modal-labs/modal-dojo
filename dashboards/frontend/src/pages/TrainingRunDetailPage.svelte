@@ -212,10 +212,7 @@
   // Active tab: "summary" | "rollouts" | "logs". One-way sync with the URL:
   // init/popstate/runId read URL → activeTab; selectTab writes pushState.
   let activeTab = $state(/** @type {TabId} */ (DEFAULT_TAB));
-  let summaryView = $derived(run?.summary_view ?? (run?.training_type === "sft" ? "loss" : "rollouts"));
-  let isLossSummary = $derived(summaryView === "loss");
-  let isMetricsSummary = $derived(summaryView === "metrics");
-  let hasRollouts = $derived(summaryView === "rollouts" || run?.latest_rollout != null || rolloutSummaries.length > 0);
+  let isSftRun = $derived(run?.training_type === "sft");
 
   function selectTab(tab) {
     const next = DETAIL_TABS.has(tab) ? /** @type {TabId} */ (tab) : DEFAULT_TAB;
@@ -264,7 +261,7 @@
   });
 
   $effect(() => {
-    if (hasRollouts || activeTab !== "rollouts") return;
+    if (!isSftRun || activeTab !== "rollouts") return;
     activeTab = DEFAULT_TAB;
     if (!embedded) history.replaceState({}, "", urlForTab(DEFAULT_TAB));
   });
@@ -774,15 +771,15 @@
 
   $effect(() => {
     const id = runId;
-    if (!id || !run || runMissing || isMetricsSummary || activeTab !== "summary") return;
+    if (!id || runMissing || activeTab !== "summary") return;
 
-    const load = isLossSummary ? loadLoss : loadAdvantages;
+    const load = isSftRun ? loadLoss : loadAdvantages;
     const controller = new AbortController();
     let finalLoadDone = false;
     let inFlight = false;
     const poll = async () => {
       const status = String(run?.status || "").toLowerCase();
-      const final = status && status !== "running" && !(isLossSummary && lossStale);
+      const final = status && status !== "running" && !(isSftRun && lossStale);
       if (inFlight || (final && finalLoadDone)) return;
       inFlight = true;
       const ok = await load(controller.signal);
@@ -803,10 +800,10 @@
   $effect(() => {
     const id = runId;
     const tab = activeTab;
-    if (!id || !run || runMissing || (tab !== "summary" && tab !== "rollouts")) return;
+    if (!id || runMissing || (tab !== "summary" && tab !== "rollouts")) return;
 
     const controller = new AbortController();
-    if (hasRollouts) {
+    if (!isSftRun) {
       rolloutsLoading = true;
       void loadRollouts(controller.signal);
     }
@@ -823,7 +820,7 @@
           timingStaleFailures >= MAX_TERMINAL_TIMING_STALE_READS)
       )
         return;
-      if (hasRollouts && (!status || status === "running")) {
+      if (!isSftRun && (!status || status === "running")) {
         void loadRollouts(controller.signal);
       }
       void loadTimings(controller.signal);
@@ -1821,7 +1818,7 @@
       tabs={[
         { value: "summary", label: "Summary" },
         { value: "metrics", label: "Metrics" },
-        ...(!hasRollouts
+        ...(isSftRun
           ? []
           : [{ value: "rollouts", label: "Rollouts", count: rolloutSummaries.length || undefined }]),
         { value: "logs", label: "Logs" },
@@ -1837,7 +1834,7 @@
               <pre class="[border:1px_solid_color-mix(in_srgb,var(--red,#f87171)_45%,transparent)] rounded-[8px] bg-[color-mix(in_srgb,var(--red,#f87171)_12%,transparent)] text-(--red,#f87171) [font-family:var(--font-mono)] text-[12px] leading-[17px] m-0 max-h-[320px] overflow-auto p-[12px_14px] whitespace-pre-wrap [word-break:break-word]">{run.error_message}</pre>
             </div>
           {/if}
-          {#if showTimingSection || (isLossSummary ? lossPoints?.length : rolloutSummaries.length)}
+          {#if showTimingSection || (isSftRun ? lossPoints?.length : rolloutSummaries.length)}
             <div class="chart-range-bar">
               <div class="chart-range-dropdown">
                 <MetricsRangeDropdown
@@ -1887,7 +1884,7 @@
                 {attemptMarkers}
                 timeRange={chartRange.entireRun ? null : chartRange}
                 onChangeTimeRange={setChartRange}
-                showOpenRollout={hasRollouts}
+                showOpenRollout={!isSftRun}
                 trainingType={run?.training_type}
                 onOpenRollout={(id) => {
                   selectTab("rollouts");
@@ -1897,9 +1894,7 @@
               {/if}
             </div>
           {/if}
-          {#if isMetricsSummary}
-            <RunMetricsPanel {runId} {isRunning} />
-          {:else if !isLossSummary}
+          {#if !isSftRun}
           {#if rolloutsLoading && !rolloutSummaries.length}
             <div class="rollout-chart">
               <ChartSkeleton variant="line" height={140} showTitle />
@@ -1921,7 +1916,7 @@
           {:else if rolloutsError}
             <div class="detail-empty">Failed to load rollouts: {rolloutsError}</div>
           {:else if !rolloutSummaries.length}
-            <div class="detail-empty">No rollouts recorded yet.</div>
+            <RunMetricsPanel {runId} {isRunning} />
           {:else}
             <div class="rollout-chart">
               <div class="chart-scroll">
