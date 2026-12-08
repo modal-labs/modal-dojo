@@ -929,7 +929,7 @@ def _control_run(run_id: str):
 @json_option
 def set_steps_command(*, run_id: str, at_step: int, json_output: bool) -> None:
     try:
-        request = _control_run(run_id).stop_at(at_step)
+        request = _control_run(run_id).set_steps(at_step)
     except ValueError as exc:
         raise CLIError(
             str(exc), error="stop_request_rejected", exit_code=ExitCode.USAGE

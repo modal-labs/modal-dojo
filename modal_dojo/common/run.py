@@ -439,8 +439,8 @@ class TrainingRun(BaseModel):
 
         stop_app(self.modal_app_id)
 
-    def stop_at(self, step: int) -> StopRequest:
-        """Request a checkpoint and graceful stop after absolute rollout step N.
+    def set_steps(self, steps: int) -> StopRequest:
+        """Set the final rollout step, shortening or lengthening a running job.
 
         Step numbers are one-based, matching the dashboard. The target may be
         revised beyond the original horizon until stopping begins. The existing
@@ -456,7 +456,7 @@ class TrainingRun(BaseModel):
             raise ValueError(
                 f"Cannot change the stop target of a {self.status.value} run."
             )
-        return request_stop(self.training_run_id, step)
+        return request_stop(self.training_run_id, steps)
 
     def control_status(self) -> RunControlStatus:
         """Read the requested stop target and the trainer's acknowledgment."""
