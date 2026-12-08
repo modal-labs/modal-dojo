@@ -54,7 +54,6 @@ Start with the supported CLI:
 ```bash
 uv run modal-dojo run get <run-id> --verbose
 uv run modal-dojo run params <run-id>
-uv run modal-dojo run logs <run-id> --tail 200
 ```
 
 `run trace` exports training rollouts. For evaluation responses, per-token
@@ -155,7 +154,7 @@ Keep checking every active run until it reaches a terminal state or a deliberate
 stop decision. Record the launch time, last progress time, current phase, and
 observed step duration. If startup or a step takes materially longer than the
 run's prior timings or the expected window, inspect `run get --verbose` and
-`run logs` immediately. Diagnose and fix an authorized bottleneck instead of
+the Modal app logs immediately. Diagnose and fix an authorized bottleneck instead of
 continuing to wait without a new progress signal.
 
 Report the run ID, checkpoint, early-versus-late reward, task-specific success

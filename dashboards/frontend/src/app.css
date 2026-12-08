@@ -2405,18 +2405,6 @@ table.rollout-table th:nth-child(4) .column-label {
   padding-bottom: 16px;
 }
 
-.dot {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  border-radius: 9999px;
-  background: var(--muted);
-}
-
-.dot-dim {
-  background: #6b7280;
-}
-
 .log-button {
   background: var(--color-c-gray-10, #2f2f2f);
   color: var(--text);
