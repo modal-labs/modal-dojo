@@ -916,8 +916,8 @@ def _control_run(run_id: str):
 
 
 @run_group.command(
-    "stop",
-    help="Request a checkpoint and graceful stop after a rollout step. Uses Modal credentials.",
+    "set-steps",
+    help="Set a running job's final rollout step, shortening or lengthening it. Uses Modal credentials.",
 )
 @click.argument("run_id")
 @click.option(
@@ -927,7 +927,7 @@ def _control_run(run_id: str):
     help="Absolute one-based rollout step; can shorten or lengthen the run. Preserves the LR schedule.",
 )
 @json_option
-def stop_command(*, run_id: str, at_step: int, json_output: bool) -> None:
+def set_steps_command(*, run_id: str, at_step: int, json_output: bool) -> None:
     try:
         request = _control_run(run_id).stop_at(at_step)
     except ValueError as exc:
@@ -941,14 +941,14 @@ def stop_command(*, run_id: str, at_step: int, json_output: bool) -> None:
     else:
         print_renderable(
             Text(
-                f"Requested stop after step {at_step}. Awaiting trainer acknowledgment.\nCheck: modal-dojo run control {run_id}"
+                f"Requested final step {at_step}. Awaiting trainer acknowledgment.\nCheck: modal-dojo run control {run_id}"
             )
         )
 
 
 @run_group.command(
     "control",
-    help="Show a run's requested stop target and trainer acknowledgment. Uses Modal credentials.",
+    help="Show a run's requested final step and trainer acknowledgment. Uses Modal credentials.",
 )
 @click.argument("run_id")
 @json_option
@@ -968,7 +968,7 @@ def control_command(*, run_id: str, json_output: bool) -> None:
         observed = status.observed
         print_table(
             [
-                "Requested stop step",
+                "Requested final step",
                 "Request status",
                 "Trainer",
                 "Original steps",
