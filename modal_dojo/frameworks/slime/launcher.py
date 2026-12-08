@@ -172,6 +172,9 @@ _PATCH_QWEN3_5_HF_DISPATCH_B64 = encode_patch(
 _PATCH_SGLANG_TRTLLM_MOE_REPACK_B64 = encode_patch(
     "patch_sglang_trtllm_moe_repack", _SLIME_PATCHES
 )
+_PATCH_PACKED_WEIGHT_BROADCAST_B64 = encode_patch(
+    "patch_packed_weight_broadcast", _SLIME_PATCHES
+)
 
 # Patches targeting /root/slime* — a git overlay replaces that directory, so
 # these are skipped in the base image when an overlay is configured and applied
@@ -189,6 +192,7 @@ _SLIME_ROOT_PATCHES_B64 = (
     _PATCH_QWEN3_5_HF_DISPATCH_B64,
     _PATCH_SUBSTEP_TIMING_B64,
     _PATCH_MULTIMODAL_PROMPT_FILTER_B64,
+    _PATCH_PACKED_WEIGHT_BROADCAST_B64,
 )
 
 # Patches targeting Megatron-LM or site-packages — survive a git overlay.
