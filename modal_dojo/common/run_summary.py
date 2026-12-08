@@ -476,6 +476,29 @@ def _train_result_summary(result: JsonDict) -> TrainResultSummary:
 
 def _framework_progress(metadata: JsonDict) -> FrameworkProgress | None:
     progress = _mapping(metadata.get("framework_progress"))
+    control = _mapping(metadata.get("run_control"))
+    target = _optional_int(_mapping(control.get("request")).get("stop_step"))
+    if (
+        target is not None
+        and target > 0
+        and control.get("attempt_id") == metadata.get("run_control_attempt")
+        and metadata.get("run_control_attempt")
+    ):
+        # Worker args retain the original LR horizon and may clamp current to
+        # it. Only the driver's acknowledgment changes the displayed target.
+        rollout_id = _optional_int(progress.get("rollout_id"))
+        current = _integer(control.get("completed_steps"))
+        if control.get("phase") not in {"completed", "stopped"}:
+            current = max(
+                current,
+                _integer(progress.get("current")),
+                rollout_id + 1 if rollout_id is not None else 0,
+            )
+        progress = {
+            **progress,
+            "total": target,
+            "current": current,
+        }
     if not progress:
         return None
     is_active = progress.get("is_active")

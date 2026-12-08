@@ -940,49 +940,7 @@ def set_steps_command(*, run_id: str, at_step: int, json_output: bool) -> None:
         )
     else:
         print_renderable(
-            Text(
-                f"Requested final step {at_step}. Awaiting trainer acknowledgment.\nCheck: modal-dojo run control {run_id}"
-            )
-        )
-
-
-@run_group.command(
-    "control",
-    help="Show a run's requested final step and trainer acknowledgment. Uses Modal credentials.",
-)
-@click.argument("run_id")
-@json_option
-def control_command(*, run_id: str, json_output: bool) -> None:
-    status = _control_run(run_id).control_status()
-    if json_output:
-        print_json(
-            {
-                "run_id": run_id,
-                **status.model_dump(mode="json"),
-            }
-        )
-    elif status.observed is None:
-        print_renderable(Text("Dynamic stopping is not registered for this run."))
-    else:
-        target = status.requested.stop_step if status.requested else "—"
-        observed = status.observed
-        print_table(
-            [
-                "Requested final step",
-                "Request status",
-                "Trainer",
-                "Original steps",
-                "Last reported completed step",
-            ],
-            [
-                [
-                    target,
-                    status.request_status,
-                    observed.phase,
-                    observed.original_steps,
-                    observed.completed_steps,
-                ]
-            ],
+            Text(f"Requested final step {at_step}. Awaiting trainer acknowledgment.")
         )
 
 
