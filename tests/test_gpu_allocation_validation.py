@@ -4,6 +4,9 @@ from types import SimpleNamespace
 import pytest
 
 from modal_dojo.common.errors import GpuAllocationError
+from modal_dojo.train_recipes.miles_recipe.inkling_2_mini import (
+    Inkling_2_Mini_256k_Recipe,
+)
 from modal_dojo.train_recipes.miles_recipe.recipe import MilesRecipe
 from modal_dojo.train_recipes.gpu_allocation import (
     resolve_gpu_allocation,
@@ -337,6 +340,37 @@ def test_non_colocate_allows_expandable_segments_in_train_env_vars() -> None:
             colocate=False,
             train_env_vars={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"},
         )
+
+
+def test_inkling_2_mini_256k_trainer_may_use_expandable_segments() -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        recipe = Inkling_2_Mini_256k_Recipe()
+        assert recipe.colocate
+        assert recipe.train_env_vars["PYTORCH_ALLOC_CONF"] == "expandable_segments:True"
+        with pytest.raises(ValueError, match="environment"):
+            Inkling_2_Mini_256k_Recipe(
+                environment={
+                    **recipe.environment,
+                    "PYTORCH_ALLOC_CONF": "expandable_segments:True",
+                }
+            )
+
+
+def test_share_expandable_segments_only_opts_in_when_enabled(monkeypatch) -> None:
+    import ctypes
+
+    from modal_dojo.frameworks.miles import inkling2_mini_long_context as module
+
+    calls = []
+    libc = SimpleNamespace(prctl=lambda *args: calls.append(args))
+    monkeypatch.setattr(ctypes, "CDLL", lambda *args, **kwargs: libc)
+    monkeypatch.setenv("PYTORCH_ALLOC_CONF", "garbage_collection_threshold:0.8")
+    module.share_expandable_segments()
+    assert not calls
+    monkeypatch.setenv("PYTORCH_ALLOC_CONF", "expandable_segments:True")
+    module.share_expandable_segments()
+    assert [call[0] for call in calls] == [module._PR_SET_PTRACER]
 
 
 def test_slime_colocate_rejects_expandable_segments_in_global_env() -> None:

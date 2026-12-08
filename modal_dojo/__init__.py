@@ -109,6 +109,15 @@ _EXPORTS = {
     ),
     "ModelArchitecture": ("modal_dojo.common.models", "ModelArchitecture"),
     "ModelConfig": ("modal_dojo.common.models", "ModelConfig"),
+    "Inkling_2_Mini": ("modal_dojo.common.models", "Inkling_2_Mini"),
+    "Inkling_2_Mini_64k_Recipe": (
+        "modal_dojo.train_recipes.miles_recipe",
+        "Inkling_2_Mini_64k_Recipe",
+    ),
+    "Inkling_2_Mini_256k_Recipe": (
+        "modal_dojo.train_recipes.miles_recipe",
+        "Inkling_2_Mini_256k_Recipe",
+    ),
     "Inkling_2_Small": ("modal_dojo.common.models", "Inkling_2_Small"),
     "Inkling_2_Small_LoRA_256k_Recipe": (
         "modal_dojo.train_recipes.miles_recipe",
@@ -212,6 +221,10 @@ _EXPORTS = {
         "modal_dojo.train_recipes.miles_recipe",
         "Qwen3_8_27B_Miles_LoRA_Recipe",
     ),
+    "Qwen3_8_27B_Miles_LoRA_256k_Recipe": (
+        "modal_dojo.train_recipes.miles_recipe",
+        "Qwen3_8_27B_Miles_LoRA_256k_Recipe",
+    ),
     "Qwen3_VL_8B": ("modal_dojo.common.models", "Qwen3_VL_8B"),
     "Qwen3_VL_8B_Recipe": (
         "modal_dojo.train_recipes.slime_recipe",
@@ -293,6 +306,9 @@ __all__ = [
     "ModalCaptureError",
     "ModelArchitecture",
     "ModelConfig",
+    "Inkling_2_Mini",
+    "Inkling_2_Mini_64k_Recipe",
+    "Inkling_2_Mini_256k_Recipe",
     "Inkling_2_Small",
     "Inkling_2_Small_LoRA_256k_Recipe",
     "Inkling_Small",
@@ -331,6 +347,7 @@ __all__ = [
     "Qwen3_6_27B",
     "Qwen3_6_27B_Recipe",
     "Qwen3_8_27B",
+    "Qwen3_8_27B_Miles_LoRA_256k_Recipe",
     "Qwen3_8_27B_Miles_LoRA_Recipe",
     "Qwen3_8_27B_Recipe",
     "Qwen3_ASR_1_7B",

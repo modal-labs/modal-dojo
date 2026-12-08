@@ -41,6 +41,19 @@ from modal_dojo.train_recipes.validation import (
     validate_loss_and_sampling_args,
 )
 
+_MILES_SGLANG_1_DIGEST = (
+    "sha256:fa8ab6f43187ecb837fc6c0597dae6d2464986378a47b7e9c82acb15a8c79d47"
+)
+_MILES_SGLANG_1_IMAGE = (
+    f"modalresearch/miles:dojo-dev-202612032035@{_MILES_SGLANG_1_DIGEST}"
+)
+
+_SGLANG_1_FLAG_RENAMES = {
+    "sglang_cuda_graph_bs": "sglang_cuda_graph_bs_decode",
+    "sglang_cuda_graph_max_bs": "sglang_cuda_graph_max_bs_decode",
+    "sglang_mamba_scheduler_strategy": "sglang_mamba_radix_cache_strategy",
+}
+
 _MILES_SKIP = {
     "environment",
     "async_mode",
@@ -87,6 +100,8 @@ _MILES_SKIP = {
     "conversion_expert_tensor_parallel_size",
     "convert_ephemeral_disk_mb",
     "download_timeout_seconds",
+    "download_cpu",
+    "download_memory",
     "convert_timeout_seconds",
     "capture_trace",
     "trace_sample_limit",
@@ -111,15 +126,6 @@ _HOOK_PATH_CONFIG_KEYS = {
     "custom_megatron_before_log_prob_hook": "modal_dojo_custom_megatron_before_log_prob_hook_path",
     "custom_megatron_before_train_step_hook": "modal_dojo_custom_megatron_before_train_step_hook_path",
 }
-
-# Dojo's SFT rollout: Miles' own, plus pre-tokenized rows and chat_template masks.
-SFT_ROLLOUT_FUNCTION = "modal_dojo.frameworks.miles.sft_rollout.generate_rollout"
-SFT_LOSS_MASK_KEY = "modal_dojo_sft_loss_mask"
-CHAT_TEMPLATE_MASK = "chat_template"
-DOJO_SFT_MASKS = {CHAT_TEMPLATE_MASK, "pretokenized"}
-MilesLossMaskType = Literal[
-    "qwen", "qwen3", "distill_qwen", "chat_template", "pretokenized"
-]
 
 _HOOK_WRAPPER_PATHS = {
     "custom_rollout_log_function": "modal_dojo.frameworks.miles.phase_reporting.log_rollout_data",
@@ -214,6 +220,8 @@ class MilesRecipe(BaseTrainRecipe):
 
         sglang_mem_fraction_static:
             Fraction of GPU memory sglang reserves for weights + KV cache.
+        sglang_attn_dp_size:
+            Attention data-parallel width on SGLang 1.0.
         sglang_enable_dp_attention:
             Enable data-parallel attention across engine ranks.
         sglang_dp_size:
@@ -230,6 +238,10 @@ class MilesRecipe(BaseTrainRecipe):
             SGLang attention kernel backend. The server selects one when unset.
         sglang_disable_cuda_graph:
             Run the engines in eager mode instead of capturing CUDA graphs.
+        sglang_disable_decode_cuda_graph:
+            Disable CUDA graph capture for decoding on SGLang 1.0.
+        sglang_disable_prefill_cuda_graph:
+            Disable CUDA graph capture for prefill on SGLang 1.0.
         sglang_disable_overlap_schedule:
             Disable sglang's overlapped scheduler.
         sglang_disable_radix_cache:
@@ -274,15 +286,8 @@ class MilesRecipe(BaseTrainRecipe):
         loss_mask_type:
             Chat-template loss mask for SFT. Miles choices are ``qwen``,
             ``qwen3``, and ``distill_qwen`` (upstream default ``qwen``).
-            Emitted only under ``sft_loss`` when not the default.
-            ``chat_template`` marks every assistant turn through the
-            tokenizer's own chat template, for any template that renders a
-            conversation's prefixes as prefixes of the whole. Whatever the
-            choice, a row whose ``metadata`` holds ``input_ids`` and
-            ``loss_mask`` trains on exactly those tokens, for models whose
-            prompt format is not a chat template.
-            ``pretokenized`` requires those two metadata fields on every row;
-            no chat template or placeholder conversation is needed.
+            Emitted only under ``sft_loss`` when not the default. Miles has
+            no ``qwen3_5`` mask; presets that need it raise under SFT.
         num_epoch:
             Passes over the dataset. Replaces ``num_rollout`` when set.
         use_tis:
@@ -468,6 +473,10 @@ class MilesRecipe(BaseTrainRecipe):
             Modal Function memory request/limit in MiB.
         cpu:
             Modal Function CPU request/limit in cores per container.
+        download_cpu:
+            CPU cores for model download and CPU post-processing.
+        download_memory:
+            Memory in MiB for model download and CPU post-processing.
         cloud:
             Modal cloud provider to pin the cluster to.
         region:
@@ -572,6 +581,7 @@ class MilesRecipe(BaseTrainRecipe):
 
     # ── SGLang rollout engine ──────────────────────────────────────────────
     sglang_mem_fraction_static: float = 0.75
+    sglang_attn_dp_size: int | None = None
     sglang_enable_dp_attention: bool = False
     sglang_dp_size: int | None = None
     sglang_ep_size: int | None = None
@@ -580,6 +590,8 @@ class MilesRecipe(BaseTrainRecipe):
     sglang_cuda_graph_bs: list[int] | None = None
     sglang_attention_backend: str | None = None
     sglang_disable_cuda_graph: bool = False
+    sglang_disable_decode_cuda_graph: bool = False
+    sglang_disable_prefill_cuda_graph: bool = False
     sglang_disable_overlap_schedule: bool = False
     sglang_disable_radix_cache: bool = False
     no_offload_train: bool = False
@@ -601,7 +613,7 @@ class MilesRecipe(BaseTrainRecipe):
     entropy_coef: float = 0.0
     calculate_per_token_loss: bool = False
     loss_type: Literal["policy_loss", "sft_loss"] = "policy_loss"
-    loss_mask_type: MilesLossMaskType = "qwen"
+    loss_mask_type: Literal["qwen", "qwen3", "distill_qwen"] = "qwen"
     use_tis: bool = False
 
     # ── Dynamic sampling (DAPO) ────────────────────────────────────────────
@@ -707,10 +719,7 @@ class MilesRecipe(BaseTrainRecipe):
     )
     async_mode: bool = False
     metrics: MetricConfig | None = field(default_factory=DashboardMetricConfig)
-    docker_image: str = (
-        "modalresearch/miles:dojo-dev-202609151226-1@sha256:"
-        "40ebcf16b3f21ed844264bf939f0ffd12ed7e61859b2d4d5cf5ac831a6348cdc"
-    )
+    docker_image: str = _MILES_SGLANG_1_IMAGE
     image_overlay: Callable[[modal.Image], modal.Image] | None = None
     local_miles: str | None = None
     miles_git_ref: str | None = None
@@ -719,6 +728,8 @@ class MilesRecipe(BaseTrainRecipe):
     miles_model_name: str = ""
     memory: int | tuple[int, int] | None = None
     cpu: float | tuple[float, float] | None = None
+    download_cpu: float | None = None
+    download_memory: int | None = None
     cloud: str | None = None
     region: str | None = None
     patch_files: list[str] = field(default_factory=list)
@@ -743,6 +754,7 @@ class MilesRecipe(BaseTrainRecipe):
     # ── Validators ───────────────────────────────────────────────────────────
 
     _SKIP_FIELDS: ClassVar[frozenset[str]] = frozenset(_MILES_SKIP)
+    sft_supported: ClassVar[bool] = True
 
     @model_validator(mode="after")
     def _resolve_callable_paths(self) -> "MilesRecipe":
@@ -766,15 +778,10 @@ class MilesRecipe(BaseTrainRecipe):
         return self
 
     def _escape_hatch_values(self) -> dict[str, Any]:
-        """Derive SFT settings on every launch, leaving the RL preset reusable."""
+        """Derive trainer-only SFT settings without changing the RL preset."""
         cfg = dict(super()._escape_hatch_values())
-        cfg.pop(SFT_LOSS_MASK_KEY, None)
         if self.loss_type == "sft_loss":
-            mode = cfg.get("loss_mask_type", self.loss_mask_type)
-            if mode in DOJO_SFT_MASKS:
-                cfg[SFT_LOSS_MASK_KEY] = mode
-            # Static examples have no sampled logprobs, rewards, or routed
-            # experts. Presets may enable these in extra_config for RL.
+            # Static replay has no sampled logprobs, rewards, or routed experts.
             cfg.update(
                 use_rollout_logprobs=False,
                 get_mismatch_metrics=False,
@@ -784,6 +791,8 @@ class MilesRecipe(BaseTrainRecipe):
             )
             if cfg.get("lora_rank", self.lora_rank):
                 cfg["lora_train_only"] = True
+            # False emits no CLI flag, but Miles defaults to shuffling.
+            cfg.setdefault("rollout_shuffle", self.rollout_shuffle)
         return cfg
 
     @model_validator(mode="after")
@@ -797,7 +806,6 @@ class MilesRecipe(BaseTrainRecipe):
     @model_validator(mode="after")
     def _validate_context_budget(self) -> "MilesRecipe":
         """Check explicit context budgets using effective CLI values."""
-        # Normalize user settings without persisting derived SFT-only flags.
         overrides = super()._escape_hatch_values()
         # Existing workload adapters still use the old cap. Recipes declaring
         # the newer flag must also remove that unsupported key from their YAML.
@@ -949,6 +957,34 @@ class MilesRecipe(BaseTrainRecipe):
 
     # ── Internal ──────────────────────────────────────────────────────────────
 
+    def _uses_sglang_1_image(self) -> bool:
+        return self.docker_image.endswith(f"@{_MILES_SGLANG_1_DIGEST}")
+
+    def _uses_sglang_1_flags(self) -> bool:
+        return self._uses_sglang_1_image() and not self.sglang_git_ref
+
+    def _normalize_image_overrides(self) -> None:
+        """Translate legacy overrides before Miles reads the materialized YAML."""
+        if not self._uses_sglang_1_image() or not isinstance(self.extra_config, dict):
+            return
+        overrides = dict(self.extra_config)
+        if "rollout_max_context_len" in overrides:
+            overrides.setdefault(
+                "max_seq_len", overrides.pop("rollout_max_context_len")
+            )
+        if self._uses_sglang_1_flags():
+            for old, new in _SGLANG_1_FLAG_RENAMES.items():
+                if old in overrides:
+                    overrides.setdefault(new, overrides.pop(old))
+            # These legacy flags expand or combine. Absorb their YAML values
+            # into the fields so the CLI translation sees each value once.
+            for key in ("sglang_disable_cuda_graph", "sglang_enable_dp_attention"):
+                if key in overrides:
+                    setattr(self, key, overrides.pop(key))
+            if self.sglang_enable_dp_attention and "sglang_dp_size" in overrides:
+                self.sglang_dp_size = overrides.pop("sglang_dp_size")
+        self.extra_config = overrides
+
     def _fields(
         self,
         dataset: DatasetConfig | None = None,
@@ -979,25 +1015,57 @@ class MilesRecipe(BaseTrainRecipe):
                     eval_dataset_path=eval_dataset_path,
                 )
             )
+        overrides = self._escape_hatch_values()
+        custom_rollout = overrides.get("rollout_function_path") or overrides.get(
+            "rollout_function", fields.get("rollout_function")
+        )
+        if (
+            self.loss_type == "sft_loss"
+            and not self.sft_supported
+            and not custom_rollout
+        ):
+            raise DojoConfigError(
+                f"{type(self).__name__} requires loss_mask_type='qwen3_5' for "
+                "SFT, but Miles only supports qwen/qwen3/distill_qwen. Use a "
+                "Slime recipe for SFT on this model."
+            )
         _apply_loss_type_fields(
             fields,
-            self._escape_hatch_values(),
-            sft_rollout_function=SFT_ROLLOUT_FUNCTION,
+            overrides,
+            sft_rollout_function=(
+                self._path_or_callable_path(custom_rollout)
+                or "miles.rollout.sft_rollout.generate_rollout"
+            ),
         )
         if self.metrics is not None:
             fields.update(self._metrics_to_fields(self.metrics))
         out = self._emit_fields(fields)
-        if out.get("loss_mask_type") in DOJO_SFT_MASKS:
-            # Miles' argparse choices are fixed; the rollout reads the mode
-            # from the derived runtime config instead.
-            out["loss_mask_type"] = None
+        overrides = self._escape_hatch_values()
+        if self._uses_sglang_1_image():
+            if "rollout_max_context_len" in out and "max_seq_len" not in overrides:
+                out["max_seq_len"] = out["rollout_max_context_len"]
+            out.pop("rollout_max_context_len", None)
+        if self._uses_sglang_1_flags():
+            for old, new in _SGLANG_1_FLAG_RENAMES.items():
+                if old in out and new not in overrides:
+                    out[new] = out[old]
+                out.pop(old, None)
+            if out.pop("sglang_disable_cuda_graph", False):
+                out["sglang_disable_decode_cuda_graph"] = True
+                out["sglang_disable_prefill_cuda_graph"] = True
+            if out.pop("sglang_enable_dp_attention", False):
+                legacy_width = out.pop("sglang_dp_size", None)
+                width = out.get("sglang_attn_dp_size")
+                if width and legacy_width and width != legacy_width:
+                    raise DojoConfigError("Conflicting SGLang attention DP sizes")
+                out["sglang_attn_dp_size"] = width or legacy_width or 1
         for src, dst in _HOOK_PATH_FLAGS.items():
             if src in _HOOK_WRAPPER_PATHS:
                 out[dst] = _HOOK_WRAPPER_PATHS[src]
                 continue
-            if src == "rollout_function" and dst in self._escape_hatch_values():
-                # Keep a harness's native rollout override in YAML, without
-                # reintroducing the default SFT path as a competing CLI flag.
+            if src == "rollout_function" and dst in overrides:
+                # Preserve a harness's native YAML override without emitting a
+                # competing CLI flag, which Miles reads first.
                 continue
             if path := self._path_or_callable_path(fields.get(src)):
                 out[dst] = path
@@ -1022,6 +1090,9 @@ class MilesRecipe(BaseTrainRecipe):
             GLM_5_3_Flash_LoRA_Recipe,
         )
         from modal_dojo.common.models.inkling_small import Inkling_Small_LoRA
+        from modal_dojo.train_recipes.miles_recipe.inkling_2_mini import (
+            Inkling_2_Mini_64k_Recipe,
+        )
         from modal_dojo.train_recipes.miles_recipe.inkling_2_small import (
             Inkling_2_Small_LoRA_256k_Recipe,
         )
@@ -1074,6 +1145,8 @@ class MilesRecipe(BaseTrainRecipe):
             return Gemma4_26B_A4B_Recipe()
         if model_config.model_name == "moonshotai/Kimi-K3":
             return Kimi_K3_LoRA_Recipe()
+        if model_config.model_name == "thinkingmachines/Inkling-2-Mini":
+            return Inkling_2_Mini_64k_Recipe()
         if model_config.model_name == "thinkingmachines/Inkling-2-Small":
             return Inkling_2_Small_LoRA_256k_Recipe()
         if isinstance(model_config, Inkling_Small_LoRA):

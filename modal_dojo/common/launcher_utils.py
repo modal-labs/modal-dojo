@@ -523,7 +523,8 @@ def serialize_recipe_params(
     allocation = getattr(recipe, "gpu_allocation", None)
     if allocation is not None:
         result["allocated_gpus"] = allocation.total_gpus
-    for key in ("gpu_type", "cpu", "memory", "async_mode"):
+    # Runtime environment is not baked into image_id; serving must restore it.
+    for key in ("gpu_type", "cpu", "memory", "async_mode", "environment"):
         value = getattr(recipe, key, None)
         if value is not None:
             result[key] = serialize_recipe_param_value(key, value)
@@ -562,8 +563,6 @@ def prepare_launch_config(
     for field in yaml_config_fields:
         val = getattr(cfg, field, None)
         if field == escape_hatch:
-            # Recipes can derive runtime-only settings without mutating their
-            # caller's configuration (e.g. train-only settings under SFT).
             val = cfg._escape_hatch_values() or val
         if isinstance(val, dict):
             path = os.path.join(tmpdir, f"{field}.yaml")

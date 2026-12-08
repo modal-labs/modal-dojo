@@ -7,7 +7,7 @@ on:
       - "modal_dojo/frameworks/miles/launcher.py"
       - "modal_dojo/train_recipes/miles_recipe/recipe.py"
       - "scripts/fetch_miles_patch_snapshots.py"
-      - "tests/testdata/miles/*.input"
+      - "tests/testdata/miles/**/*.input"
 
 jobs:
   validate-snapshot:

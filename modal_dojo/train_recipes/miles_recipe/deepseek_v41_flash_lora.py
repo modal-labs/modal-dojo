@@ -14,23 +14,19 @@ from modal_dojo.train_recipes.miles_recipe.deepseek_v41_flash import (
     DeepSeek_V4_1_Flash_Recipe,
 )
 
-# TODO: Use a released image once Miles #4205 and SGLang #45231 are included.
-MILES_LORA_COMMIT = "65e785ff5e794a7081383e18e70c4555cb1fe0fb"
-SGLANG_LORA_COMMIT = "34033fe90b90f1bb64e63337268beada57f21f84"
-
 
 def _lora_image_commands() -> list[str]:
-    # The full-weight checksum patches belong to the older full-parameter
-    # image. Native LoRA verifies the streamed adapter instead.
+    # Native LoRA verifies the streamed adapter.
     return [
         f"echo {encode_patch(name, _PATCH_DIR)} | base64 -d | python3"
         for name in (
             "patch_deepseek_v41_router_registration",
             "patch_deepseek_v41_fp4_dequant_block",
             "patch_deepseek_v41_vision_topk_capture",
+            "patch_lora_initial_offload",
             "patch_deepseek_v41_lora_efficiency",
             "patch_checkpoint_local_dirs",
-            "patch_native_lora_checkpoint_commit",
+            "patch_miles_adapter_volume",
             "patch_sglang_weights_disk_backup",
         )
     ]
@@ -73,12 +69,6 @@ class DeepSeek_V4_1_Flash_LoRA_Recipe(DeepSeek_V4_1_Flash_Recipe):
     model_config_class: ClassVar[type[DeepSeek_V4_1_Flash_LoRA]] = (
         DeepSeek_V4_1_Flash_LoRA
     )
-    docker_image: str = (
-        "modalresearch/miles:dojo-deepseek-v41-lora-base@sha256:"
-        "31b2eff51b95380627eba2c0294f9520c9f71ddc0a0a3f6cd44e8c239392e048"
-    )
-    miles_git_ref: str | None = MILES_LORA_COMMIT
-    sglang_git_ref: str | None = SGLANG_LORA_COMMIT
     image_run_commands: list[str] = field(default_factory=_lora_image_commands)
     environment: dict[str, str] = field(default_factory=_lora_environment)
     ref_load: str = (
@@ -122,6 +112,7 @@ class DeepSeek_V4_1_Flash_LoRA_Recipe(DeepSeek_V4_1_Flash_Recipe):
     kl_loss_type: str = "k3"
     calculate_per_token_loss: bool = True
 
+    sglang_engram_config: str | None = None
     sglang_context_length: int = 32768
     sglang_lora_backend: str = "triton"
     sglang_max_lora_rank: int = 32
@@ -194,7 +185,7 @@ class DeepSeek_V4_1_Flash_LoRA_Recipe(DeepSeek_V4_1_Flash_Recipe):
 
     @model_validator(mode="after")
     def _keep_image_patches(self) -> "DeepSeek_V4_1_Flash_LoRA_Recipe":
-        """Replace the inherited image-specific patch set for the newer runtime."""
+        """Apply the native LoRA patches before caller-supplied commands."""
         required = _lora_image_commands()
         current = self.image_run_commands or []
         object.__setattr__(

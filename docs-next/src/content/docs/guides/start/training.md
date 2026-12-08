@@ -85,6 +85,34 @@ correct = run_eval(deployment)
 print(f"percent correct: {correct:.1%}")
 ```
 
+### Serving a LoRA checkpoint
+
+A Miles native-LoRA run saves adapters, not full weights, so `run.checkpoints()` lists them with `CheckpointType.lora`. Endpoints load full weights only. Serve an adapter on its base model with `CustomDeployment`, on the same SGLang build and settings the run's rollout engines used:
+
+```python
+run = TrainingRun.from_id("bristled-pine-a7c3e91d4b2")
+checkpoint = run.latest_checkpoint()  # CheckpointType.lora
+
+deployment = CustomDeployment.launch(
+    run.model,  # the base model for a LoRA run
+    checkpoint,
+    recipe=SglangRecipe.from_training_run(run, min_containers=1),
+)
+deployment.wait_until_ready(timeout=40 * 60)
+print(deployment.chat([{"role": "user", "content": "Hello"}]))
+deployment.stop()
+```
+
+`SglangRecipe.from_training_run` serves on the image the run's containers used (`run.image_id`), with its GPUs per rollout engine and its `sglang_*` settings. The server passes the settings its SGLang accepts as server arguments and skips trainer-only ones. Keyword arguments override any of them, such as a longer `context_length`. An adapter can depend on that build: one that also trains MoE expert weights may not load on a stock SGLang image. For a run launched before runs recorded their image, pass `sglang_image="im-..."`.
+
+The first launch converts the adapter's rank shards to a PEFT adapter beside it (`iter_*/adapter_hf`); later launches reuse it. The server applies the adapter when a request's `model` is `deployment.request_model` (`<served name>:<iter_*>`), which `chat` and `generate` send. Requests for `deployment.served_model_name` alone get the base model from the same server.
+
+An adapter exported some other way, already in PEFT form (`adapter_config.json` and `adapter_model.safetensors`), works the same way from its volume and path:
+
+```python
+checkpoint = Checkpoint.from_volume("my-checkpoints", "run-7/iter_0000199/adapter")
+```
+
 Or train the model further with the existing checkpoint as a starting point:
 
 ```python

@@ -249,9 +249,7 @@ def test_sft_loss_emits_native_sft_flags(recipe_cls, framework) -> None:
     values = dict(zip(args, args[1:]))
     assert values["--loss-type"] == "sft_loss"
     assert values["--rollout-function-path"] == (
-        "modal_dojo.frameworks.miles.sft_rollout.generate_rollout"
-        if framework == "miles"
-        else f"{framework}.rollout.sft_rollout.generate_rollout"
+        f"{framework}.rollout.sft_rollout.generate_rollout"
     )
     assert values["--n-samples-per-prompt"] == "1"
     assert values["--rollout-batch-size"] == "8"
@@ -292,10 +290,81 @@ def test_sft_none_global_batch_size_uses_rollout_batch_size() -> None:
     assert values["--rollout-batch-size"] == str(recipe.rollout_batch_size)
 
 
-def test_miles_qwen35_sft_defaults_to_its_own_chat_template() -> None:
+def test_miles_qwen35_sft_raises() -> None:
     recipe = Qwen3_5_4B_Miles_Recipe(loss_type="sft_loss")
-    assert "--loss-mask-type" not in recipe.cli_args(dataset=_dataset())
-    assert recipe._escape_hatch_values()["modal_dojo_sft_loss_mask"] == "chat_template"
+    with pytest.raises(DojoConfigError, match="qwen3_5"):
+        recipe.cli_args(dataset=_dataset())
+
+
+@pytest.mark.parametrize("loss_type", ["policy_loss", "sft_loss"])
+@pytest.mark.parametrize("native_override", [False, True])
+def test_miles_preserves_custom_rollout_after_materialization(
+    tmp_path, loss_type, native_override
+) -> None:
+    path = "harness.sft_rollout.generate_rollout"
+    recipe = MilesRecipe(
+        loss_type=loss_type,
+        rollout_function="harness.other.generate_rollout" if native_override else path,
+        extra_config={"rollout_function_path": path} if native_override else None,
+    )
+    for materialized in (False, True):
+        if materialized:
+            prepare_launch_config(
+                recipe, None, str(tmp_path), yaml_config_fields=("extra_config",)
+            )
+        args = recipe.cli_args()
+        if native_override:
+            assert "--rollout-function-path" not in args
+            assert recipe._escape_hatch_values()["rollout_function_path"] == path
+        else:
+            assert args[args.index("--rollout-function-path") + 1] == path
+
+
+def test_miles_qwen35_sft_allows_harness_token_replay() -> None:
+    recipe = Qwen3_5_4B_Miles_Recipe(
+        loss_type="sft_loss", rollout_function="harness.sft_rollout.generate_rollout"
+    )
+    assert recipe._fields()["rollout_function_path"] == recipe.rollout_function
+
+
+@pytest.mark.parametrize("inline_config", [False, True])
+def test_miles_sft_materializes_trainer_only_settings(tmp_path, inline_config) -> None:
+    import yaml
+
+    original = {"use_rollout_logprobs": True, "use_tis": True, "sentinel": "keep"}
+    recipe = MilesRecipe(
+        loss_type="sft_loss",
+        lora_rank=32,
+        rollout_shuffle=False,
+        extra_config=dict(original) if inline_config else None,
+    )
+    expected = {
+        "use_rollout_logprobs": False,
+        "get_mismatch_metrics": False,
+        "rewards_normalization": False,
+        "use_rollout_routing_replay": False,
+        "use_tis": False,
+        "lora_train_only": True,
+        "rollout_shuffle": False,
+    }
+    config = recipe._fields()["custom_config_path"]
+    assert {key: config[key] for key in expected} == expected
+    assert recipe.extra_config == (original if inline_config else None)
+    # Inspecting SFT must not persist its derived settings into a reusable preset.
+    recipe.loss_type = "policy_loss"
+    assert recipe._escape_hatch_values() == (original if inline_config else {})
+    recipe.loss_type = "sft_loss"
+    prepare_launch_config(
+        recipe, None, str(tmp_path), yaml_config_fields=("extra_config",)
+    )
+    with open(recipe.extra_config) as stream:
+        config = yaml.safe_load(stream)
+    assert {key: config[key] for key in expected} == expected
+    if inline_config:
+        assert config["sentinel"] == "keep"
+    args = recipe.cli_args()
+    assert args[args.index("--custom-config-path") + 1] == recipe.extra_config
+    assert "--use-tis" not in args and "--use-rollout-routing-replay" not in args
 
 
 def test_sft_extra_config_batch_keeps_rollout_in_sync() -> None:

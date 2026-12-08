@@ -15,6 +15,10 @@ from modal_dojo.train_recipes.miles_recipe.glm_5_3_flash_lora import (
 from modal_dojo.train_recipes.miles_recipe.glm_5_3_flash_256k import (
     GLM_5_3_Flash_LoRA_256k_Recipe,
 )
+from modal_dojo.train_recipes.miles_recipe.inkling_2_mini import (
+    Inkling_2_Mini_64k_Recipe,
+    Inkling_2_Mini_256k_Recipe,
+)
 from modal_dojo.train_recipes.miles_recipe.inkling_2_small import (
     Inkling_2_Small_LoRA_256k_Recipe,
 )
@@ -38,6 +42,7 @@ from modal_dojo.train_recipes.miles_recipe.qwen3_5_4b import (
     Qwen3_5_4B_Miles_Recipe,
 )
 from modal_dojo.train_recipes.miles_recipe.qwen3_8_27b import (
+    Qwen3_8_27B_Miles_LoRA_256k_Recipe,
     Qwen3_8_27B_Miles_LoRA_Recipe,
 )
 
@@ -49,6 +54,8 @@ __all__ = [
     "Gemma4_26B_A4B_Recipe",
     "GLM_5_3_Flash_LoRA_Recipe",
     "GLM_5_3_Flash_LoRA_256k_Recipe",
+    "Inkling_2_Mini_64k_Recipe",
+    "Inkling_2_Mini_256k_Recipe",
     "Inkling_2_Small_LoRA_256k_Recipe",
     "Inkling_Small_Recipe",
     "Inkling_Small_LoRA_Recipe",
@@ -58,4 +65,5 @@ __all__ = [
     "Muse_Spark_Open_64k_Recipe",
     "Qwen3_5_4B_Miles_Recipe",
     "Qwen3_8_27B_Miles_LoRA_Recipe",
+    "Qwen3_8_27B_Miles_LoRA_256k_Recipe",
 ]
