@@ -586,69 +586,75 @@ def test_batch_size_inference_hides_result_until_settled():
     assert build_run_summary(_run(metadata={})).batch_size_inference is None
 
 
-def test_offline_dpo_summary_recovers_historical_checkpoint_progress():
+@pytest.mark.parametrize(
+    "framework,recipe",
+    [
+        ("spindle", {}),
+        ("spindle", {"program": "examples.SupervisedProgram"}),
+        ("miles", {"program": "examples.PreferenceProgram"}),
+        ("other", {"program": "examples.DistillationProgram"}),
+    ],
+)
+def test_program_summaries_default_to_arbitrary_metrics(framework, recipe):
+    summary = build_run_summary({"framework": framework, "config": {"recipe": recipe}})
+    assert summary.training_type == "custom"
+    assert summary.summary_view == "metrics"
+    assert summary.framework_progress is None
+
+
+def test_program_with_rollout_samples_keeps_rollout_summary():
     summary = build_run_summary(
         {
-            "status": "completed",
-            "framework_status": "checkpoint_save",
-            "metadata": {
-                "framework_progress": {"phase": "checkpoint_save", "updated_at": 123},
-                "quest_dpo": {"schedule": {"steps": 1}},
-                "dpo_checkpoints": [
-                    {"step": 1, "state_path": "tinker://model/weights/step-00001"}
-                ],
-            },
+            "framework": "spindle",
+            "metadata": {"latest_rollout": {"rollout_id": 0, "total": 2, "mean": 1}},
         }
     )
-    assert summary.training_type == "dpo"
-    assert summary.framework_progress.current == 1
-    assert summary.framework_progress.total == 1
-    assert summary.framework_progress.updated_at == 123
+    assert summary.summary_view == "rollouts"
+    assert summary.latest_rollout.rollout_id == 0
 
 
-def test_offline_dpo_does_not_infer_completion_from_status():
-    summary = build_run_summary(
-        {
-            "status": "completed",
-            "metadata": {"quest_dpo": {"schedule": {"steps": 10}}},
-        }
-    )
-    assert summary.framework_progress.current is None
-    assert summary.framework_progress.total == 10
-    assert summary.training_type == "dpo"
-
-
-def test_offline_dpo_prefers_live_progress_and_supports_explicit_type():
-    summary = build_run_summary(
-        {
-            "config": {"training_type": "dpo"},
-            "metadata": {
-                "framework_progress": {"current": 3, "total": 10},
-                "quest_dpo": {"schedule": {"steps": 5}},
-                "dpo_checkpoints": [{"step": 1}],
-            },
-        }
-    )
-    assert summary.framework_progress.current == 3
-    assert summary.framework_progress.total == 10
+def test_cookbook_rl_and_existing_framework_defaults():
     assert (
-        build_run_summary({"config": {"training_type": "dpo"}}).training_type == "dpo"
+        build_run_summary(
+            {"framework": "spindle", "config": {"training_type": "rl"}}
+        ).summary_view
+        == "rollouts"
+    )
+    assert build_run_summary({"framework": "miles"}).summary_view == "rollouts"
+    assert (
+        build_run_summary(
+            {"config": {"recipe": {"loss_type": "sft_loss"}}}
+        ).summary_view
+        == "loss"
     )
 
 
-def test_offline_dpo_ignores_malformed_checkpoint_steps():
+@pytest.mark.parametrize("view", ["metrics", "rollouts", "loss"])
+def test_summary_view_is_explicit_and_independent_of_algorithm(view):
     summary = build_run_summary(
         {
+            "config": {"reporting": {"summary": view}},
+            "metadata": {"framework_progress": {"current": 2, "total": 5}},
+        }
+    )
+    assert summary.summary_view == view
+    assert summary.framework_progress.current == 2
+    assert summary.framework_progress.total == 5
+
+
+def test_unknown_reporting_fields_and_completion_do_not_invent_steps():
+    summary = build_run_summary(
+        {
+            "framework": "spindle",
+            "status": "completed",
+            "config": {"training_type": {}, "reporting": {"summary": []}},
             "metadata": {
-                "quest_dpo": {"schedule": {"steps": 5}},
-                "dpo_checkpoints": [
-                    None,
-                    {"step": "invalid"},
-                    {"step": -1},
-                    {"step": 1.5},
-                    {"step": 2},
-                ],
+                "algorithm_private": {
+                    "schedule": {"steps": 10},
+                    "checkpoints": [{"step": 10}],
+                }
             },
         }
     )
-    assert summary.framework_progress.current == 2
+    assert summary.summary_view == "metrics"
+    assert summary.framework_progress is None

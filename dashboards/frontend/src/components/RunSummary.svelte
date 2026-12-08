@@ -1,4 +1,5 @@
 <script>
+  import { readFrameworkProgress, progressLabel } from "../lib/frameworkProgress.js";
   import { onDestroy } from "svelte";
   import { Search } from "lucide-svelte";
   import StatusPill from "./StatusPill.svelte";
@@ -130,25 +131,7 @@
     return outcome || "?";
   }
 
-  function frameworkProgress() {
-    const p = run?.framework_progress;
-    if (!p || typeof p !== "object") return null;
-    const current = Number(p.current);
-    const total = Number(p.total);
-    if (!Number.isFinite(current) || !Number.isFinite(total) || total <= 0) return null;
-    return {
-      current: Math.max(0, Math.min(current, total)),
-      total,
-      unit: p.unit || "step",
-    };
-  }
-
-  function progressLabel(progress) {
-    if (!progress) return "";
-    const unit = String(progress.unit || "step");
-    const label = unit.charAt(0).toUpperCase() + unit.slice(1);
-    return `${label} ${progress.current} / ${progress.total}`;
-  }
+  function frameworkProgress() { return readFrameworkProgress(run); }
 
   function runDuration() {
     if (!run) return "—";

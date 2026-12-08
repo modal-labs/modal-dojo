@@ -65,12 +65,12 @@ def _display_status(status: str, *, has_train_result: bool) -> str:
 def _display_stage(
     status: str,
     progress: FrameworkProgress | None,
-    training_type: Literal["sft", "dpo", "rl"],
+    training_type: Literal["sft", "rl", "custom"],
 ) -> str:
     normalized = status.strip().lower()
     if not normalized:
         return ""
-    labels = _SFT_STAGE_LABELS if training_type in {"sft", "dpo"} else _STAGE_LABELS
+    labels = _SFT_STAGE_LABELS if training_type == "sft" else _STAGE_LABELS
     label = labels.get(normalized, normalized.replace("_", " ").title())
     if (
         normalized in _QUEUEABLE_STAGES
@@ -245,11 +245,12 @@ class RunSummary(BaseModel):
         "Stage",
         default="",
     )
-    training_type: Literal["sft", "dpo", "rl"] = _run_list_field(
+    training_type: Literal["sft", "rl", "custom"] = _run_list_field(
         "Type",
         default="rl",
         filterable=True,
     )
+    summary_view: Literal["metrics", "rollouts", "loss"] = "rollouts"
     framework: str = ""
     framework_status: str = ""
     framework_progress: FrameworkProgress | None = None
@@ -476,26 +477,9 @@ def _train_result_summary(result: JsonDict) -> TrainResultSummary:
 
 def _framework_progress(metadata: JsonDict) -> FrameworkProgress | None:
     progress = _mapping(metadata.get("framework_progress"))
-    if not progress and not _mapping(metadata.get("quest_dpo")):
+    if not progress:
         return None
     is_active = progress.get("is_active")
-    # Older offline DPO launchers emitted phases but no progress counters.
-    # Recover only steps evidenced by saved checkpoints, never by run status.
-    dpo = _mapping(metadata.get("quest_dpo"))
-    if dpo:
-        progress = dict(progress)
-        if _optional_int(progress.get("total")) is None:
-            progress["total"] = _mapping(dpo.get("schedule")).get("steps")
-        if _optional_int(progress.get("current")) is None:
-            checkpoints = metadata.get("dpo_checkpoints")
-            steps = [
-                step
-                for checkpoint in (checkpoints if isinstance(checkpoints, list) else [])
-                if (step := _optional_int(_mapping(checkpoint).get("step"))) is not None
-                and step >= 0
-            ]
-            if steps:
-                progress["current"] = max(steps)
     return FrameworkProgress(
         current=_optional_int(progress.get("current")),
         total=(
@@ -735,12 +719,28 @@ def build_run_summary(
     framework = _text(run.get("framework")) or "(untagged)"
     framework_status = _text(run.get("framework_status"))
     framework_progress = _framework_progress(metadata)
-    training_type: Literal["sft", "dpo", "rl"] = (
-        "dpo"
-        if config.get("training_type") == "dpo" or _mapping(metadata.get("quest_dpo"))
+    recipe = _mapping(config.get("recipe"))
+    declared_type = config.get("training_type")
+    training_type: Literal["sft", "rl", "custom"] = (
+        cast(Literal["sft", "rl", "custom"], declared_type)
+        if declared_type in ("sft", "rl", "custom")
         else "sft"
-        if _text(_mapping(config.get("recipe")).get("loss_type")) == "sft_loss"
+        if _text(recipe.get("loss_type")) == "sft_loss"
+        else "custom"
+        if framework == "spindle" or recipe.get("program")
         else "rl"
+    )
+    # Rendering is a reporting capability, not an algorithm classification.
+    # Programs can log arbitrary scalars, rollout samples, or both.
+    requested_view = _mapping(config.get("reporting")).get("summary")
+    summary_view: Literal["metrics", "rollouts", "loss"] = (
+        cast(Literal["metrics", "rollouts", "loss"], requested_view)
+        if requested_view in ("metrics", "rollouts", "loss")
+        else "loss"
+        if training_type == "sft"
+        else "rollouts"
+        if _latest_rollout(metadata) is not None or training_type == "rl"
+        else "metrics"
     )
     return RunSummary(
         training_run_id=training_run_id,
@@ -761,6 +761,7 @@ def build_run_summary(
         dataset=config_dataset,
         recipe=framework,
         training_type=training_type,
+        summary_view=summary_view,
         group_id=group_id,
         group_tags=_group_tags(metadata, group_id),
         modal_app_id=modal_app_id,

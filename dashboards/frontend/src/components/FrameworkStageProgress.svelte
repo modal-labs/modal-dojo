@@ -13,7 +13,7 @@
 </script>
 
 <div class="framework-stage-progress" class:compact>
-  {#if progress}
+  {#if progress?.total != null}
     <span class="progress-track" aria-hidden="true">
       <span
         class="block h-full min-w-[2px] [border-radius:inherit] bg-(--accent)"

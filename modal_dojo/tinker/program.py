@@ -35,7 +35,7 @@ _PHASES = {
 class TinkerContext:
     """What a program gets besides its client: Dojo reporting and a log directory.
 
-    ``log_metrics``, ``phase`` and ``log_rollouts`` feed the run's metrics,
+    ``report_progress``, ``log_metrics``, ``phase`` and ``log_rollouts`` feed the run's metrics,
     status, per-step timing and rollouts in the Dojo dashboard. ``log_dir`` is
     the run's directory on the ``spindle-checkpoints`` volume. It survives
     retries, so a program that saves progress there can resume.
@@ -45,6 +45,30 @@ class TinkerContext:
         self.run = run
         self.log_dir = log_dir
         self._spans: dict[int, list[dict[str, Any]]] = {}
+
+    def report_progress(self, current: int, total: int | None = None) -> None:
+        """Report completed training steps, independently of metric log indices.
+
+        Call after a successful update; call with zero before training to
+        publish the planned total. Omit ``total`` when the horizon is unknown.
+        Logging evaluation metrics or entering a phase does not complete a step.
+        """
+        if type(current) is not int or current < 0:
+            raise ValueError("current must be a non-negative integer")
+        if total is not None and (
+            type(total) is not int or total <= 0 or current > total
+        ):
+            raise ValueError("total must be a positive integer >= current")
+        from modal_dojo.frameworks.spindle.reporting import report_status
+
+        report_status(
+            self.run,
+            self.run.framework_status,
+            progress_current=current,
+            progress_total=total,
+            progress_unit="step",
+            step_id=current,
+        )
 
     def log_metrics(self, step: int, **metrics: float) -> None:
         """Chart finite scalar metrics at ``step`` in the Dojo dashboard."""
