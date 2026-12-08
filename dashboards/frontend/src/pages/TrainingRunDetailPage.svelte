@@ -1916,7 +1916,7 @@
           {:else if rolloutsError}
             <div class="detail-empty">Failed to load rollouts: {rolloutsError}</div>
           {:else if !rolloutSummaries.length}
-            <RunMetricsPanel {runId} {isRunning} />
+            <div class="detail-empty">No rollouts recorded yet.</div>
           {:else}
             <div class="rollout-chart">
               <div class="chart-scroll">
