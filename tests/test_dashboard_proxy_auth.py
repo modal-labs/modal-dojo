@@ -273,8 +273,16 @@ def test_auto_deploy_skips_when_framework_status_url_is_overridden(
     )
     calls = _record_setup(monkeypatch)
 
-    assert cli_setup_module.ensure_dashboard_deployed() is None
+    assert (
+        cli_setup_module.ensure_dashboard_deployed(respect_status_url_override=True)
+        is None
+    )
     assert calls == []
+
+    # Default (used by offline EvalConfig.evaluate) still provisions the dashboard.
+    monkeypatch.setattr(cli_setup_module, "deployed_dashboard_url", lambda: None)
+    assert cli_setup_module.ensure_dashboard_deployed() == "https://dashboard.test"
+    assert calls == [{"interactive": False, "proxy_auth": ProxyAuthMode.UNSPECIFIED}]
 
 
 @pytest.mark.parametrize(

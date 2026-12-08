@@ -485,14 +485,22 @@ def _login_link(web_url: str) -> str | None:
     return urljoin(web_url, path)
 
 
-def ensure_dashboard_deployed() -> str | None:
+def ensure_dashboard_deployed(
+    *, respect_status_url_override: bool = False
+) -> str | None:
     """Best-effort dashboard provision for ``train()`` and ``evaluate()``.
 
-    Skipped when ``MODAL_DOJO_FRAMEWORK_STATUS_URL`` is explicitly configured,
-    since callers report status directly to that URL. Never raises; failures
-    warn so the run continues.
+    When ``respect_status_url_override`` is True and
+    ``MODAL_DOJO_FRAMEWORK_STATUS_URL`` is explicitly configured, provisioning
+    is skipped because callers report status directly to that URL. Offline
+    evaluation leaves the flag False so the built-in dashboard is still
+    available to browse saved eval results. Never raises; failures warn so the
+    run continues.
     """
-    if os.environ.get("MODAL_DOJO_FRAMEWORK_STATUS_URL", "").strip():
+    if (
+        respect_status_url_override
+        and os.environ.get("MODAL_DOJO_FRAMEWORK_STATUS_URL", "").strip()
+    ):
         return None
     try:
         from modal_dojo.common.config import (

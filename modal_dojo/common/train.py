@@ -752,7 +752,7 @@ class TrainConfig:
             _warn_routing_replay_with_custom_rollout(self.recipe)
         _confirm_launch_warnings(caught)
         training_run_id = self._generate_training_run_id()
-        ensure_dashboard_deployed()
+        ensure_dashboard_deployed(respect_status_url_override=True)
         framework_status_url = get_framework_status_url() or ""
         framework_status_token = _secrets.token_urlsafe(32)
 

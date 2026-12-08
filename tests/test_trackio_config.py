@@ -462,13 +462,25 @@ def test_trackio_joining_worker_does_not_overwrite_primary_config(monkeypatch):
     monkeypatch.setattr(fake_trackio, "init", spy_init)
     import wandb
 
-    run = wandb.init(
+    primary = wandb.init(project="rl", config={"lr": 1e-5})
+    assert init_calls[-1]["name"] == "training-run-a2"
+    assert init_calls[-1]["resume"] == "allow"
+    assert init_calls[-1]["config"] == {"lr": 1e-5}
+    assert logged == [({}, -1)]
+    assert primary.id == "training-run-a2"
+
+    logged.clear()
+    worker = wandb.init(
         project="rl",
+        id=primary.id,
         config={"worker_only": True},
         settings=wandb.Settings(mode="shared", x_primary=False),
     )
+    assert init_calls[-1]["name"] == "training-run-a2"
+    assert init_calls[-1]["resume"] == "allow"
     assert init_calls[-1]["config"] is None
-    assert run.config == {}
+    assert worker.id == "training-run-a2"
+    assert worker.config == {}
     assert wandb.config == {}
     assert logged == []
 

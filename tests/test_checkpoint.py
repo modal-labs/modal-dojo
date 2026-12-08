@@ -349,8 +349,14 @@ def test_latest_checkpoint_sees_location_written_after_launch(
     assert checkpoint.name == "iter_0000001"
 
 
-def test_slime_protects_trained_megatron_reference_checkpoint() -> None:
-    from modal_dojo.frameworks.slime.launcher import _is_trained_reference_checkpoint
+def test_slime_protects_trained_megatron_reference_checkpoint(tmp_path) -> None:
+    from modal_dojo.frameworks.slime.launcher import (
+        _CONVERSION_CONFIG_FILE,
+        _is_trained_reference_checkpoint,
+        _is_unmanaged_reference_checkpoint,
+        _pin_trained_reference_step,
+    )
+    from modal_dojo.train_recipes.slime_recipe import SlimeRecipe
 
     megatron = _megatron_checkpoint()
     assert _is_trained_reference_checkpoint(megatron, "/checkpoints/run")
@@ -362,3 +368,40 @@ def test_slime_protects_trained_megatron_reference_checkpoint() -> None:
         timestamp=1.0,
     )
     assert not _is_trained_reference_checkpoint(hf, "/checkpoints/run")
+
+    # Selected older iteration pins ref_ckpt_step even when tracker points newer.
+    older = Checkpoint(
+        checkpoint_type=CheckpointType.megatron,
+        name="iter_0000010",
+        path="/checkpoints/run/iter_0000010",
+        timestamp=1.0,
+    )
+    recipe = SlimeRecipe(ref_load="/checkpoints/run")
+    _pin_trained_reference_step(recipe, older)
+    assert recipe.extra_config == {"ref_ckpt_step": 10}
+
+    # Matching explicit ref_ckpt_step is accepted; conflicting step fails fast.
+    _pin_trained_reference_step(recipe, older)
+    conflict = SlimeRecipe(
+        ref_load="/checkpoints/run", extra_config={"ref_ckpt_step": 20}
+    )
+    with pytest.raises(ValueError, match="Conflicting ref_ckpt_step"):
+        _pin_trained_reference_step(conflict, older)
+
+    other = SlimeRecipe(ref_load="/checkpoints/other")
+    _pin_trained_reference_step(other, older)
+    assert other.extra_config is None
+
+    # Reference-only complete torch_dist dir (checkpoint=None) is protected when
+    # user-supplied and lacking conversion metadata, but managed caches are not.
+    ref_dir = tmp_path / "trained_ref"
+    iter_dir = ref_dir / "iter_0000020"
+    iter_dir.mkdir(parents=True)
+    (ref_dir / "latest_checkpointed_iteration.txt").write_text("20")
+    (iter_dir / ".metadata").write_bytes(b"ok")
+    (iter_dir / "__0_0.distcp").write_bytes(b"ok")
+
+    assert _is_unmanaged_reference_checkpoint(str(ref_dir), explicit_ref_load=True)
+    assert not _is_unmanaged_reference_checkpoint(str(ref_dir), explicit_ref_load=False)
+    (ref_dir / _CONVERSION_CONFIG_FILE).write_text("{}")
+    assert not _is_unmanaged_reference_checkpoint(str(ref_dir), explicit_ref_load=True)

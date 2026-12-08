@@ -35,7 +35,7 @@ def launch(recipe, *, show_output: bool = True, yes: bool = False) -> TrainingRu
     training_run_id = create_hash(
         program.model_name, "", f"SpindleRecipe:{Framework.SPINDLE.value}", "", ""
     )
-    ensure_dashboard_deployed()
+    ensure_dashboard_deployed(respect_status_url_override=True)
     framework_status_url = get_framework_status_url() or ""
     if not framework_status_url:
         raise DojoConfigError(
