@@ -924,7 +924,7 @@ def _control_run(run_id: str):
     "--at-step",
     type=click.IntRange(min=1),
     required=True,
-    help="Absolute one-based rollout step; cannot exceed the original horizon.",
+    help="Absolute one-based rollout step; can shorten or lengthen the run. Preserves the LR schedule.",
 )
 @json_option
 def stop_command(*, run_id: str, at_step: int, json_output: bool) -> None:

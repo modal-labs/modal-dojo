@@ -159,7 +159,7 @@ def test_retry_preserves_target_and_skips_already_completed_updates(store):
     resumed = control.TrainingController(
         args(start_rollout_id=30, load="/checkpoints/run-1")
     )
-    assert list(resumed.iterations(30, 50)) == []
+    assert list(resumed.iterations(30)) == []
     resumed.finish()
     assert store.state().phase == "stopped"
     assert store.state().request.stop_step == 30
@@ -182,7 +182,7 @@ def test_acknowledgment_outage_does_not_prevent_checkpointing(store):
     assert store.state().phase == "stopped"
 
 
-@pytest.mark.parametrize("step", [0, -1, 51, True, 1.5, "30"])
+@pytest.mark.parametrize("step", [0, -1, True, 1.5, "30"])
 def test_invalid_targets_are_rejected(store, step):
     control.TrainingController(args())
     with pytest.raises(ValueError):
@@ -272,10 +272,20 @@ class Remote:
 
 
 def execute_loop(
-    framework, script, *, on_update, fail_save=False, start=0, use_critic=False
+    framework,
+    script,
+    *,
+    on_update,
+    fail_save=False,
+    start=0,
+    use_critic=False,
+    update_interval=1,
 ):
     """Execute the real patched loop with CPU-only framework doubles."""
     events = []
+
+    async def eager_task(coroutine):
+        return Ref(await coroutine)
 
     def noop(*a, **kw):
         return Ref()
@@ -290,6 +300,7 @@ def execute_loop(
     def train(i, data, **kw):
         assert data == i, "A target revision must not repeat or skip a training batch"
         events.append(("train", i))
+        assert config.num_rollout == 50, "Control must preserve the scheduler horizon"
         on_update(i + 1)
         return Ref()
 
@@ -321,6 +332,7 @@ def execute_loop(
     )
     globals_ = {
         "_tg_report": noop,
+        "eager_create_task": eager_task,
         "_tg_time_phase": lambda *a, **kw: nullcontext(),
         "launch_worker_manager": noop,
         "update_weights": noop,
@@ -366,16 +378,18 @@ def execute_loop(
             dispatch=noop, drain=lambda: events.append(("drain_eval",)) or Ref()
         ),
     }
-    if script == "train.executor.py":
+    if script == "train_async.executor.py":
+        original = (
+            Path(__file__).parent / "testdata/miles" / f"{script}.input"
+        ).read_text()
+    elif ".executor." in script:
         from modal_dojo.frameworks.miles.modal_helpers.patches.patch_substep_timing import (
             _patch_executor_driver,
         )
 
         original = _patch_executor_driver(
-            (
-                Path(__file__).parent / "testdata/miles/train.executor.py.input"
-            ).read_text(),
-            Path("train.py"),
+            (Path(__file__).parent / "testdata/miles" / f"{script}.input").read_text(),
+            Path("train_async.py" if "async" in script else "train.py"),
         )
     else:
         original = (
@@ -388,20 +402,21 @@ def execute_loop(
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "train"
     ]
     exec(compile(tree, "<framework-loop>", "exec"), globals_)
-    result = globals_["train"](
-        args(
-            start_rollout_id=start,
-            load="/checkpoints/run-1" if start else None,
-            use_critic=use_critic,
-        )
+    config = args(
+        start_rollout_id=start,
+        load="/checkpoints/run-1" if start else None,
+        use_critic=use_critic,
+        update_weights_interval=update_interval,
     )
+    result = globals_["train"](config)
     if framework == "miles":
         asyncio.run(result)
     return events
 
 
 @pytest.mark.parametrize(
-    ("framework", "script"), SOURCES + [("miles", "train.executor.py")]
+    ("framework", "script"),
+    SOURCES + [("miles", "train.executor.py"), ("miles", "train_async.executor.py")],
 )
 @pytest.mark.parametrize("use_critic", [False, True])
 def test_real_loop_stops_at_30_saves_synchronously_and_disposes(
@@ -424,7 +439,8 @@ def test_real_loop_stops_at_30_saves_synchronously_and_disposes(
 
 
 @pytest.mark.parametrize(
-    ("framework", "script"), SOURCES + [("miles", "train.executor.py")]
+    ("framework", "script"),
+    SOURCES + [("miles", "train.executor.py"), ("miles", "train_async.executor.py")],
 )
 def test_real_loop_checkpoint_failure_never_reports_stopped(store, framework, script):
     def update(step):
@@ -436,7 +452,8 @@ def test_real_loop_checkpoint_failure_never_reports_stopped(store, framework, sc
 
 
 @pytest.mark.parametrize(
-    ("framework", "script"), SOURCES + [("miles", "train.executor.py")]
+    ("framework", "script"),
+    SOURCES + [("miles", "train.executor.py"), ("miles", "train_async.executor.py")],
 )
 def test_real_loop_retry_at_target_does_not_generate_or_train(store, framework, script):
     control.TrainingController(args())
@@ -453,7 +470,8 @@ def test_real_loop_retry_at_target_does_not_generate_or_train(store, framework, 
 
 
 @pytest.mark.parametrize(
-    ("framework", "script"), SOURCES + [("miles", "train.executor.py")]
+    ("framework", "script"),
+    SOURCES + [("miles", "train.executor.py"), ("miles", "train_async.executor.py")],
 )
 def test_real_loop_without_request_completes_original_horizon(store, framework, script):
     events = execute_loop(framework, script, on_update=lambda i: None)
@@ -636,3 +654,118 @@ def test_launcher_rejects_completion_from_another_attempt(store, fake_volume):
                 group_id=None,
             )
         )
+
+
+@pytest.mark.parametrize(
+    ("framework", "script"),
+    SOURCES + [("miles", "train.executor.py"), ("miles", "train_async.executor.py")],
+)
+@pytest.mark.parametrize("update_interval", [1, 3])
+@pytest.mark.parametrize("request_step", [3, 50])
+def test_extension_beyond_original_horizon_trains_each_batch_once(
+    store, framework, script, update_interval, request_step
+):
+    def update(step):
+        if step == request_step:
+            control.request_stop("run-1", 53)
+
+    events = execute_loop(
+        framework, script, on_update=update, update_interval=update_interval
+    )
+    assert [e[1] for e in events if e[0] == "train"] == list(range(53))
+    assert ("save", 52, True) in events
+    assert store.state().original_steps == 50
+    assert store.state().completed_steps == 53
+    assert store.state().phase == "stopped"
+
+
+@pytest.mark.parametrize(
+    ("framework", "script"),
+    SOURCES + [("miles", "train.executor.py"), ("miles", "train_async.executor.py")],
+)
+def test_extension_can_be_shortened_after_original_end(store, framework, script):
+    def update(step):
+        if step == 3:
+            control.request_stop("run-1", 80)
+        if step == 52:
+            control.request_stop("run-1", 55)
+
+    events = execute_loop(framework, script, on_update=update)
+    assert [e[1] for e in events if e[0] == "train"] == list(range(55))
+    assert ("save", 54, True) in events
+
+
+def test_natural_final_boundary_rejects_extension(store):
+    trainer = control.TrainingController(args())
+    trainer.check(50)
+    with pytest.raises(ValueError, match="stopping"):
+        control.request_stop("run-1", 80)
+    # A client that read running just before the boundary can still submit;
+    # the trainer must not claim to have applied it.
+    store.submit(control.StopRequest(stop_step=80))
+    trainer.finish()
+    assert control.control_status("run-1").request_status == "not_applied"
+
+
+def test_resume_at_original_end_without_control_store_skips_prefetch(monkeypatch):
+    monkeypatch.delenv("MODAL_DOJO_TRAINING_RUN_ID", raising=False)
+    trainer = control.TrainingController(args(start_rollout_id=50))
+    assert trainer.finished
+    assert not trainer.stopping
+    assert list(trainer.iterations(50)) == []
+
+
+def test_v1_drivers_allow_shortening_but_reject_extension(store):
+    store.publish(
+        control.ControlState(
+            version=1, attempt_id="old", phase="running", original_steps=50
+        )
+    )
+    control.request_stop("run-1", 30)
+    with pytest.raises(ValueError, match="does not support lengthening"):
+        control.request_stop("run-1", 80)
+
+
+def test_launch_time_budget_remains_a_hard_bound(store, monkeypatch):
+    monkeypatch.setenv("MODAL_DOJO_BUDGET", '{"max_seconds": 300}')
+    trainer = control.TrainingController(args())
+    assert trainer.state.max_steps == 50
+    with pytest.raises(ValueError, match="Budget limit"):
+        control.request_stop("run-1", 51)
+    control.request_stop("run-1", 30)
+    trainer.check(30)
+    assert trainer.stopping
+
+
+@pytest.mark.parametrize("start", [51, 55, 60])
+def test_extended_retry_retains_schedule_and_target(store, start):
+    from modal_dojo.common.launcher_helpers import resumed_recipe
+    from modal_dojo.train_recipes.slime_recipe import Qwen3_0_6B_Recipe
+
+    control.TrainingController(args())
+    control.request_stop("run-1", 55)
+    recipe = Qwen3_0_6B_Recipe(num_rollout=50)
+    checkpoint = {
+        "resume_from_iteration": start - 1,
+        "resume_checkpoint_path": f"/checkpoints/run-1/iter_{start - 1:07d}",
+    }
+    with resumed_recipe(
+        recipe, "/checkpoints/run-1", checkpoint, training_run_id="run-1"
+    ):
+        assert recipe.num_rollout == 50
+        assert recipe.load == "/checkpoints/run-1"
+    events = execute_loop("slime", "train.py", on_update=lambda step: None, start=start)
+    assert [e[1] for e in events if e[0] == "train"] == list(range(start, 55))
+    assert store.state().completed_steps == max(start, 55)
+    assert store.state().phase == "stopped"
+
+
+def test_acknowledged_extension_survives_read_outage(store):
+    trainer = control.TrainingController(args())
+    control.request_stop("run-1", 80)
+    trainer.check(3)
+    MemoryStore.fail_reads = True
+    trainer.check(50)
+    assert not trainer.finished
+    trainer.check(80)
+    assert trainer.stopping

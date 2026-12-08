@@ -933,7 +933,11 @@ def build_miles_app(
                         else:
                             resume_overrides["load"] = miles.ref_load
                 with shared.resumed_recipe(
-                    miles, save_root, resume_checkpoint, overrides=resume_overrides
+                    miles,
+                    save_root,
+                    resume_checkpoint,
+                    overrides=resume_overrides,
+                    training_run_id=training_run_id,
                 ):
                     if resume_checkpoint is None and (
                         unresumable := _unresumable_save_dirs(save_root)

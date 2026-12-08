@@ -9,6 +9,7 @@ make that distinction explicit without locks that a preempted process can strand
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 import logging
 import os
 import time
@@ -19,10 +20,11 @@ import modal
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from modal_dojo.utils.metadata import MetadataStore, vol_get, vol_put
+from modal_dojo.common.budget import BUDGET_ENV
 
 logger = logging.getLogger(__name__)
 CONTROL_DICT = "modal-dojo-run-control"
-CONTROL_VERSION = 1
+CONTROL_VERSION = 2
 
 
 class StopRequest(BaseModel):
@@ -44,6 +46,7 @@ class ControlState(BaseModel):
         "running", "stopping", "checkpointed", "stopped", "completed", "failed"
     ]
     original_steps: int
+    max_steps: int | None = None
     completed_steps: int = 0
     can_checkpoint: bool = True
     request: StopRequest | None = None
@@ -118,7 +121,7 @@ def request_stop(run_id: str, step: int) -> StopRequest:
             "This run has not registered dynamic stopping. Wait for the training "
             "driver to start; runs launched with older Dojo versions are unsupported."
         )
-    if state.version != CONTROL_VERSION:
+    if state.version not in {1, CONTROL_VERSION}:
         raise ValueError("This run uses an incompatible run-control version.")
     if state.phase != "running":
         raise ValueError(
@@ -128,9 +131,14 @@ def request_stop(run_id: str, step: int) -> StopRequest:
         raise ValueError(
             "This run cannot stop gracefully because checkpoint saving is disabled."
         )
-    if step > state.original_steps:
+    if state.version == 1 and step > state.original_steps:
         raise ValueError(
-            f"Stop step must not exceed the original horizon ({state.original_steps})."
+            "This run does not support lengthening beyond its original horizon; "
+            "launch with the updated Dojo version to enable it."
+        )
+    if state.max_steps is not None and step > state.max_steps:
+        raise ValueError(
+            f"Stop step exceeds the launch-time Budget limit ({state.max_steps})."
         )
     store.submit(request)
     return request
@@ -149,6 +157,7 @@ class TrainingController:
     def __init__(self, args: Any):
         self.args = args
         self.stopping = False
+        self.finished = False
         self._dirty = False
         run_id = os.environ.get("MODAL_DOJO_TRAINING_RUN_ID", "")
         self.store = ControlStore(run_id) if run_id else None
@@ -156,6 +165,7 @@ class TrainingController:
             attempt_id=os.environ.get("MODAL_DOJO_CONTROL_ATTEMPT", "") or uuid4().hex,
             phase="running",
             original_steps=args.num_rollout,
+            max_steps=args.num_rollout if os.environ.get(BUDGET_ENV) else None,
             completed_steps=args.start_rollout_id,
             can_checkpoint=bool(args.save),
         )
@@ -163,21 +173,32 @@ class TrainingController:
             previous = self.store.state()
             if previous:
                 self.state.request = previous.request
-            self.check(args.start_rollout_id)
-            if self.stopping:
-                if not getattr(args, "load", None):
-                    raise RuntimeError(
-                        "Stop target already reached but no resume checkpoint is loaded."
-                    )
-                self.checkpoint_saved(path=args.load)
+        self.check(args.start_rollout_id)
+        if self.stopping:
+            if not getattr(args, "load", None):
+                raise RuntimeError(
+                    "Stop target already reached but no resume checkpoint is loaded."
+                )
+            self.checkpoint_saved(path=args.load)
+        if self.store is not None:
             self.store.publish(self.state, durable=True)
 
     @classmethod
     async def create_async(cls, args: Any) -> TrainingController:
         return await asyncio.to_thread(cls, args)
 
-    def iterations(self, start: int, end: int) -> range:
-        return range(start, start if self.stopping else end)
+    @property
+    def target_steps(self) -> int:
+        request = self.state.request
+        return request.stop_step if request else self.state.original_steps
+
+    def iterations(self, start: int) -> Iterator[int]:
+        # The driver polls at the save boundary. Re-read the acknowledged target
+        # after every yield; neither worker args nor scheduler settings change.
+        step = start
+        while not self.finished and step < self.target_steps:
+            yield step
+            step += 1
 
     def _publish_progress(self) -> None:
         """Retry failed acknowledgments without interrupting a checkpoint save."""
@@ -195,12 +216,12 @@ class TrainingController:
             self._dirty = False
 
     def check(self, completed_steps: int) -> None:
-        self.state.completed_steps = completed_steps
-        if self.store is None or self.stopping:
+        if self.finished:
             return
+        self.state.completed_steps = completed_steps
         previous_request = self.state.request
         try:
-            request = self.store.request()
+            request = self.store.request() if self.store else None
         except modal.exception.Error:
             # Keep the last acknowledged target during transient outages.
             logger.warning(
@@ -209,18 +230,18 @@ class TrainingController:
             )
             request = None
         if request is not None:
-            if (
-                not self.state.can_checkpoint
-                or request.stop_step > self.state.original_steps
+            if not self.state.can_checkpoint or (
+                self.state.max_steps is not None
+                and request.stop_step > self.state.max_steps
             ):
                 raise ValueError("Invalid stop request for this training driver.")
             self.state.request = request
         target = self.state.request
-        if target is not None:
-            self.stopping = completed_steps >= target.stop_step
-        if self.stopping:
+        self.finished = completed_steps >= self.target_steps
+        self.stopping = self.finished and target is not None
+        if self.finished:
             self.state.phase = "stopping"
-        if target != previous_request or self.stopping or self._dirty:
+        if target != previous_request or self.finished or self._dirty:
             self._publish_progress()
 
     async def check_async(self, completed_steps: int) -> None:

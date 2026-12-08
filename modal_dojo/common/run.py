@@ -443,8 +443,9 @@ class TrainingRun(BaseModel):
         """Request a checkpoint and graceful stop after absolute rollout step N.
 
         Step numbers are one-based, matching the dashboard. The target may be
-        revised up to the original horizon until stopping begins. This returns
-        a submission receipt; use ``control_status()`` to check acknowledgment.
+        revised beyond the original horizon until stopping begins. The existing
+        learning-rate schedule is preserved; launch-time Budget limits still apply.
+        This returns a submission receipt; use ``control_status()`` to check acknowledgment.
         A target already passed stops after the current training update. The
         training driver must have started with dynamic stopping support.
         """

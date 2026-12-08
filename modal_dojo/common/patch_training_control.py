@@ -8,10 +8,11 @@ fail the build instead of advertising a stop capability that does nothing.
 from __future__ import annotations
 
 import ast
+import copy
 from pathlib import Path
 import sys
 
-MARKER = "PATCHED_MODAL_DOJO_TRAINING_CONTROL_V1"
+MARKER = "PATCHED_MODAL_DOJO_TRAINING_CONTROL_V2"
 
 
 def _statements(source: str) -> list[ast.stmt]:
@@ -43,6 +44,10 @@ def _save_scopes(body: list[ast.stmt]):
 def patch_source(source: str) -> str:
     if MARKER in source:
         return source
+    if "PATCHED_MODAL_DOJO_TRAINING_CONTROL_V1" in source:
+        raise ValueError(
+            "Rebuild from unpatched framework source to enable lengthening"
+        )
     tree = ast.parse(source)
     functions = [
         n
@@ -111,7 +116,7 @@ def patch_source(source: str) -> str:
     if has_prefetch:
         # Do not start speculative work when resuming an already-reached target.
         prefetch.value = ast.IfExp(
-            test=ast.parse("_dojo_control.stopping", mode="eval").body,
+            test=ast.parse("_dojo_control.finished", mode="eval").body,
             body=ast.Constant(None),
             orelse=prefetch.value,
         )
@@ -120,7 +125,7 @@ def patch_source(source: str) -> str:
     insertion = loop_index - int(has_prefetch)
     train.body[insertion:insertion] = _statements(init)
     loop.iter = ast.parse(
-        "_dojo_control.iterations(args.start_rollout_id, args.num_rollout)", mode="eval"
+        "_dojo_control.iterations(args.start_rollout_id)", mode="eval"
     ).body
 
     # Force the existing save path, including critic/data state and volume commits.
@@ -155,6 +160,35 @@ def patch_source(source: str) -> str:
 
     boundary = call("check", "rollout_id + 1")
     if has_prefetch:
+        next_rollouts = [
+            node
+            for node in ast.walk(loop)
+            if isinstance(node, ast.If)
+            and ast.unparse(node.test) == "rollout_id + 1 < args.num_rollout"
+        ]
+        if len(next_rollouts) != 1:
+            raise ValueError("Unsupported asynchronous prefetch boundary")
+        next_rollout = next_rollouts[0]
+        if (
+            len(next_rollout.body) != 1
+            or next_rollout.orelse
+            or not isinstance(next_rollout.body[0], ast.Assign)
+            or ast.unparse(next_rollout.body[0].targets[0])
+            != "rollout_data_next_future"
+        ):
+            raise ValueError("Unsupported asynchronous prefetch assignment")
+        generation = copy.deepcopy(next_rollout.body[0])
+        next_rollout.test = ast.parse(
+            "rollout_id + 1 < _dojo_control.target_steps", mode="eval"
+        ).body
+        # Clear the consumed future when the old endpoint prevented prefetch.
+        next_rollout.orelse = _statements("rollout_data_next_future = None")
+        # An extension can arrive during the old last update, after prefetch was
+        # skipped. Generate the newly admitted batch before native weight sync.
+        boundary += (
+            "\nif not _dojo_control.finished and rollout_data_next_future is None:\n    "
+            + ast.unparse(generation)
+        )
         # Drain speculative generation before saving rollout data state or disposal.
         wait = (
             "await rollout_data_next_future"

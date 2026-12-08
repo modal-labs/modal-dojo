@@ -857,6 +857,7 @@ def resumed_recipe(
     checkpoint: dict[str, Any] | None,
     *,
     overrides: dict[str, Any] | None = None,
+    training_run_id: str | None = None,
 ):
     """Apply resume defaults, then framework overrides; restore fields on exit."""
     overrides = overrides or {}
@@ -876,12 +877,22 @@ def resumed_recipe(
             iteration = checkpoint.get("resume_from_iteration")
             num_rollout = recipe.num_rollout
             if iteration is not None and recipe.effective_num_epoch() is None:
-                if iteration + 1 > num_rollout:
+                dynamic_target = False
+                if training_run_id and iteration + 1 >= num_rollout:
+                    from modal_dojo.common.run_control import control_status
+
+                    control = control_status(training_run_id)
+                    dynamic_target = bool(
+                        control.observed
+                        and control.observed.version >= 2
+                        and (control.requested or control.observed.request)
+                    )
+                if iteration + 1 > num_rollout and not dynamic_target:
                     raise RuntimeError(
                         f"Resume would start at rollout {iteration + 1}, "
                         f"but num_rollout={num_rollout}; nothing would run."
                     )
-                if iteration + 1 == num_rollout:
+                if iteration + 1 == num_rollout and not dynamic_target:
                     print(
                         "WARNING: Resume checkpoint is already at the final configured "
                         "rollout; the retry will exit without running another rollout.",

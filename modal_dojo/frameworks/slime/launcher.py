@@ -906,7 +906,9 @@ def build_slime_app(
                     save_root, is_complete=is_complete_torch_dist_checkpoint_dir
                 )
                 record_resume_checkpoint(run_record, resume_checkpoint)
-                with shared.resumed_recipe(slime, save_root, resume_checkpoint):
+                with shared.resumed_recipe(
+                    slime, save_root, resume_checkpoint, training_run_id=training_run_id
+                ):
                     if (
                         resume_checkpoint is None
                         and slime.megatron_to_hf_mode == "bridge"

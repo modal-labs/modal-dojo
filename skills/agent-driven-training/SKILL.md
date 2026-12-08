@@ -181,8 +181,10 @@ uv run modal-dojo run stop <run-id> --at-step 30
 uv run modal-dojo run control <run-id> --json
 ```
 
-The target is an absolute, one-based rollout step, no greater than the original
-horizon. It can be revised until stopping starts. Submission is not trainer
+The target is an absolute, one-based rollout step and can exceed the original
+horizon. It can be revised until stopping starts. Launch-time Budget limits
+still apply. The LR schedule is preserved: linear/cosine schedules remain at
+minimum LR after their original decay horizon (possibly zero). Submission is not trainer
 acknowledgment: check the request ID and `request_status`, then monitor the run
 until it stops with its checkpoint saved. A late request can stop after a later
 step. Older runs without the integration and runs with saving disabled cannot

@@ -49,8 +49,15 @@ update before checking the target. If the requested step has already passed,
 the reported final step can be later than the target. Async training may drain
 one prefetched rollout without training on it.
 
-You can revise the target before stopping begins, up to the original horizon.
-The original recipe and learning-rate schedule stay unchanged. The last request
+You can revise the target before stopping begins, including beyond the original
+horizon: `run.stop_at(80)` lengthens a 50-step run to 80. The original recipe
+and learning-rate schedule stay unchanged. For Megatron linear/cosine schedules,
+extra steps run at the configured minimum LR after decay ends; a zero minimum
+therefore means zero-LR updates. Constant schedules retain their constant LR.
+There is no automatic schedule rescaling or warmup restart. Launch-time `Budget`
+limits still apply and cannot be raised by this command. Lengthening requires a
+run launched with the updated controller; older stopping-only runs can still
+shorten their target. The last request
 the driver observes wins; a submission receipt does not mean the driver has
 accepted it. Compare request IDs in the control status when multiple callers
 are changing the target. A request racing shutdown can be reported as

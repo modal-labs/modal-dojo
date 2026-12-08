@@ -7,6 +7,8 @@ Run from the repository root with MODAL_ENVIRONMENT explicitly selected:
 Each framework uses one H100, short arithmetic rollouts, an eight-step horizon
 shortened to four after progress is visible, and one resumed update. The final
 JSON records run/app IDs, acknowledgments, and committed checkpoint paths.
+With --extend, grow a four-step run to six, inspect its saved LR schedules,
+then resume for one update using the saved optimizer and scheduler state.
 """
 
 from __future__ import annotations
@@ -48,7 +50,9 @@ class ArithmeticDataset(DatasetConfig):
             }
 
 
-def configuration(framework: str, name: str, *, load: str = "") -> TrainConfig:
+def configuration(
+    framework: str, name: str, *, load: str = "", extend: bool = False
+) -> TrainConfig:
     recipe_cls, model_cls = (
         (Qwen3_0_6B_Recipe, Qwen3_0_6B)
         if framework == "slime"
@@ -60,7 +64,7 @@ def configuration(framework: str, name: str, *, load: str = "") -> TrainConfig:
         actor_num_nodes=1,
         actor_num_gpus_per_node=1,
         colocate=True,
-        num_rollout=5 if load else 8,
+        num_rollout=(7 if load else 4) if extend else (5 if load else 8),
         rollout_batch_size=2,
         n_samples_per_prompt=2,
         global_batch_size=4,
@@ -69,7 +73,9 @@ def configuration(framework: str, name: str, *, load: str = "") -> TrainConfig:
         apply_chat_template_kwargs={"enable_thinking": False},
         rm_type="deepscaler",
         eval_interval=None,
-        save_interval=5 if load else 8,
+        save_interval=(7 if load else 4) if extend else (5 if load else 8),
+        lr=1e-6,
+        lr_decay_style="linear" if extend else "constant",
         load=load,
         no_save_optim=False,
         no_load_optim=False,
@@ -77,19 +83,91 @@ def configuration(framework: str, name: str, *, load: str = "") -> TrainConfig:
         extra_config={
             "micro_batch_size": 1,
             "skip_eval_before_train": True,
+            **({"min_lr": 1e-7} if extend else {}),
             **({"use_checkpoint_opt_param_scheduler": True} if load else {}),
         },
     )
     return TrainConfig(model=model_cls(), recipe=recipe, dataset=ArithmeticDataset())
 
 
-def smoke(framework: str, output: Path, name: str) -> None:
+def read_checkpoint_schedules(paths: list[str]) -> list[dict]:
+    """Read committed native scheduler state in a CPU container with Megatron."""
+    import torch
+    from megatron.core.optimizer_param_scheduler import OptimizerParamScheduler
+
+    results = []
+    for path in paths:
+        saved = torch.load(f"{path}/common.pt", map_location="cpu", weights_only=False)
+        state = saved["opt_param_scheduler"]
+        scheduler = OptimizerParamScheduler.__new__(OptimizerParamScheduler)
+        scheduler.__dict__.update(state)
+        scheduler.init_lr = 0.0
+        results.append(
+            {
+                "path": path,
+                "num_rollout": saved["args"].num_rollout,
+                "train_iters": saved["args"].train_iters,
+                "scheduler": state,
+                "learning_rate": scheduler.get_lr({}),
+            }
+        )
+    return results
+
+
+def inspect_schedules(
+    framework: str, checkpoint: dict, *, resumed: bool = False
+) -> list[dict]:
+    import modal
+    from modal_dojo.frameworks.slime.launcher import SLIME_IMAGE
+
+    registry = (
+        SLIME_IMAGE if framework == "slime" else Qwen3_5_4B_Miles_Recipe().docker_image
+    )
+    app = modal.App(f"dynamic-extension-{framework}-checkpoint-inspection")
+    inspect = app.function(
+        image=modal.Image.from_registry(registry)
+        .entrypoint([])
+        .env({"PYTHONPATH": f"/root/{framework}:/root/Megatron-LM"}),
+        volumes={
+            "/checkpoints": modal.Volume.from_name(
+                checkpoint["checkpoints_volume_name"]
+            )
+        },
+        serialized=True,
+        memory=4096,
+        timeout=300,
+    )(read_checkpoint_schedules)
+    root = str(Path(checkpoint["path"]).parent)
+    iterations = [6] if resumed else [3, 5]
+    with modal.enable_output(), app.run():
+        results = inspect.remote([f"{root}/iter_{i:07d}" for i in iterations])
+    for result, iteration in zip(results, iterations, strict=True):
+        state = result["scheduler"]
+        assert (
+            result["num_rollout"] == result["train_iters"] == (7 if resumed else 4)
+        ), result
+        assert state["lr_decay_steps"] == state["wd_incr_steps"] == 16, result
+        assert state["num_steps"] == (iteration + 1) * 4, result
+        assert state["lr_decay_style"] == "linear", result
+        assert state["max_lr"] == 1e-6 and state["min_lr"] == 1e-7, result
+        assert abs(result["learning_rate"] - 1e-7) < 1e-12, result
+    if not resumed:
+        assert {
+            k: v for k, v in results[0]["scheduler"].items() if k != "num_steps"
+        } == {k: v for k, v in results[1]["scheduler"].items() if k != "num_steps"}
+    return results
+
+
+def smoke(
+    framework: str, output: Path, name: str, *, extend: bool = False, load: str = ""
+) -> None:
     if os.environ.get("MODAL_ENVIRONMENT") != "helena-dev":
         raise ValueError("This smoke test requires MODAL_ENVIRONMENT=helena-dev.")
     evidence = {
         "framework": framework,
         "environment": "helena-dev",
         "name": name,
+        "mode": "extend" if extend else "shorten",
         "runs": [],
     }
 
@@ -138,7 +216,7 @@ def smoke(framework: str, output: Path, name: str) -> None:
                                 "stop",
                                 run.training_run_id,
                                 "--at-step",
-                                "4",
+                                "6" if extend else "4",
                                 "--json",
                             ],
                             capture_output=True,
@@ -169,20 +247,21 @@ def smoke(framework: str, output: Path, name: str) -> None:
             expected = "stopped" if stop else "completed"
             assert fresh.status.value == expected, (fresh.status, fresh.error_message)
             assert checkpoint is not None, "No complete committed checkpoint"
-            assert checkpoint.name == ("iter_0000003" if stop else "iter_0000004"), (
-                checkpoint
-            )
+            target = (6 if extend else 4) if stop else (7 if extend else 5)
+            assert checkpoint.name == f"iter_{target - 1:07d}", checkpoint
             state = entry["control"]["observed"]
-            assert state["completed_steps"] == (4 if stop else 5), state
+            assert state["completed_steps"] == target, state
             if stop:
                 assert request is not None
                 assert state["request"]["request_id"] == request["request_id"]
-                assert state["original_steps"] == 8
+                assert state["original_steps"] == (4 if extend else 8)
                 assert fresh.metadata["terminal_reason"] == "requested_stop_step"
             else:
                 # Explicit recipe.load resumes native optimizer/iteration state;
                 # Dojo's resumed_from_checkpoint flag tracks automatic retries.
-                assert entry["initial_control"]["completed_steps"] == 4, entry
+                assert entry["initial_control"]["completed_steps"] == (
+                    6 if extend else 4
+                ), entry
             return fresh.checkpoint_dir
         except Exception as exc:
             entry["error"] = str(exc)
@@ -192,8 +271,17 @@ def smoke(framework: str, output: Path, name: str) -> None:
             entry["app_stop_requested"] = True
             record()
 
-    load = run_stage(configuration(framework, name), stop=True)
-    run_stage(configuration(framework, name, load=load), stop=False)
+    if not load:
+        load = run_stage(configuration(framework, name, extend=extend), stop=True)
+        if extend:
+            evidence["checkpoint_schedules"] = inspect_schedules(
+                framework, evidence["runs"][0]["checkpoint"]
+            )
+    run_stage(configuration(framework, name, load=load, extend=extend), stop=False)
+    if extend:
+        evidence["resumed_checkpoint_schedule"] = inspect_schedules(
+            framework, evidence["runs"][-1]["checkpoint"], resumed=True
+        )
     evidence["passed"] = True
     record()
     print(f"SMOKE PASSED: {output}", flush=True)
@@ -204,6 +292,10 @@ def main():
     parser.add_argument("--framework", choices=["slime", "miles"], required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--name")
+    parser.add_argument("--extend", action="store_true")
+    parser.add_argument(
+        "--load", default="", help="Verify only continuation from this checkpoint."
+    )
     parser.add_argument(
         "--check",
         action="store_true",
@@ -212,12 +304,13 @@ def main():
     args = parser.parse_args()
     name = args.name or f"dynamic-stop-{args.framework}-{int(time.time())}"
     if args.check:
-        config = configuration(args.framework, name)
+        config = configuration(args.framework, name, extend=args.extend, load=args.load)
         assert len(list(config.dataset.rows())) == 64
-        assert config.recipe.num_rollout == 8
+        expected = (7 if args.load else 4) if args.extend else (5 if args.load else 8)
+        assert config.recipe.num_rollout == expected
         print(f"Preflight passed: {args.framework}, {config.model.model_name}, H100:1")
     else:
-        smoke(args.framework, args.out, name)
+        smoke(args.framework, args.out, name, extend=args.extend, load=args.load)
 
 
 if __name__ == "__main__":
