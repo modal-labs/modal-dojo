@@ -360,6 +360,14 @@ def _preflight_wandb(wandb_cfg: WandbConfig) -> str:
     return preflight_wandb(wandb_cfg)
 
 
+def _effective_ref_load(slime: SlimeRecipe) -> str:
+    """Return ``ref_load`` with the same ``extra_config`` precedence as flag emission."""
+    hatch = slime._escape_hatch_values()
+    if "ref_load" in hatch:
+        return str(hatch["ref_load"] or "")
+    return str(slime.ref_load or "")
+
+
 def _is_trained_reference_checkpoint(
     checkpoint: Checkpoint | None, save_path: str
 ) -> bool:
@@ -394,23 +402,17 @@ def _is_unmanaged_reference_checkpoint(
 def _pin_trained_reference_step(
     slime: SlimeRecipe, checkpoint: Checkpoint | None
 ) -> None:
-    """Pin Slime's ``ref_ckpt_step`` when a selected Megatron checkpoint is used as ``ref_load``."""
-    if not slime.ref_load or not _is_trained_reference_checkpoint(
-        checkpoint, str(slime.ref_load)
-    ):
+    """Pin Slime's ``ref_ckpt_step`` when a selected Megatron checkpoint is used as ``ref_load``
+    and no explicit ``ref_ckpt_step`` is configured."""
+    ref_load = _effective_ref_load(slime)
+    if not ref_load or not _is_trained_reference_checkpoint(checkpoint, ref_load):
+        return
+    extra = dict(slime.extra_config or {})
+    if extra.get("ref_ckpt_step") is not None:
         return
     assert checkpoint is not None
     step = parse_torch_dist_iteration(PurePosixPath(checkpoint.path).name)
     if step is None:
-        return
-    extra = dict(slime.extra_config or {})
-    existing = extra.get("ref_ckpt_step")
-    if existing is not None:
-        if isinstance(existing, bool) or existing != step:
-            raise ValueError(
-                f"Conflicting ref_ckpt_step={existing!r} for selected reference "
-                f"checkpoint {checkpoint.path!r} (iteration {step})."
-            )
         return
     extra["ref_ckpt_step"] = step
     object.__setattr__(slime, "extra_config", extra)
@@ -456,11 +458,11 @@ def build_slime_app(
                 f"use_dynamic_batch_size={slime.use_dynamic_batch_size}."
             )
 
-    _explicit_ref_load = bool(slime.ref_load)
+    _explicit_ref_load = bool(_effective_ref_load(slime))
     if (
         model
         and getattr(slime, "megatron_to_hf_mode", "") != "bridge"
-        and not slime.ref_load
+        and not _explicit_ref_load
     ):
         # Non-bridge: pre-convert HF -> torch_dist (convert_checkpoint) and load that as the
         # reference checkpoint. In bridge mode we instead load the HF weights directly via
@@ -665,16 +667,23 @@ def build_slime_app(
         hf_cache_volume.reload()
         checkpoints_volume.reload()
 
-        save_path = str(slime.ref_load)
+        save_path = _effective_ref_load(slime)
         if _is_trained_reference_checkpoint(checkpoint, save_path):
             # A trained policy deliberately used as the KL reference is not an
             # HF conversion cache; never delete it for missing conversion metadata.
             assert checkpoint is not None
-            if not is_complete_torch_dist_checkpoint_dir(checkpoint.path):
+            ref_ckpt_step = slime._escape_hatch_values().get("ref_ckpt_step")
+            ref_path = (
+                os.path.join(save_path, f"iter_{ref_ckpt_step:07d}")
+                if isinstance(ref_ckpt_step, int)
+                and not isinstance(ref_ckpt_step, bool)
+                else checkpoint.path
+            )
+            if not is_complete_torch_dist_checkpoint_dir(ref_path):
                 raise ValueError(
-                    f"Selected reference checkpoint is incomplete: {checkpoint.path}"
+                    f"Selected reference checkpoint is incomplete: {ref_path}"
                 )
-            print(f"Using selected trained reference checkpoint at {checkpoint.path}.")
+            print(f"Using selected trained reference checkpoint at {ref_path}.")
             flush_status_reporter(timeout_seconds=2.0)
             return None
         if _is_unmanaged_reference_checkpoint(
@@ -762,7 +771,7 @@ def build_slime_app(
         framework_status_url: str = "",
         framework_status_token: str = "",
     ):
-        save_path = str(slime.ref_load)
+        save_path = _effective_ref_load(slime)
 
         num_nodes, nproc_per_node, extra_args = get_checkpoint_conversion_policy(
             slime, model=model

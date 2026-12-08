@@ -380,13 +380,20 @@ def test_slime_protects_trained_megatron_reference_checkpoint(tmp_path) -> None:
     _pin_trained_reference_step(recipe, older)
     assert recipe.extra_config == {"ref_ckpt_step": 10}
 
-    # Matching explicit ref_ckpt_step is accepted; conflicting step fails fast.
-    _pin_trained_reference_step(recipe, older)
-    conflict = SlimeRecipe(
+    # Explicit ref_ckpt_step is preserved (e.g. actor at iter 20, KL ref at iter 10).
+    explicit_ref = SlimeRecipe(
         ref_load="/checkpoints/run", extra_config={"ref_ckpt_step": 20}
     )
-    with pytest.raises(ValueError, match="Conflicting ref_ckpt_step"):
-        _pin_trained_reference_step(conflict, older)
+    _pin_trained_reference_step(explicit_ref, older)
+    assert explicit_ref.extra_config == {"ref_ckpt_step": 20}
+
+    # extra_config["ref_load"] redirect must not inherit the actor's iteration.
+    redirected = SlimeRecipe(
+        ref_load="/checkpoints/run",
+        extra_config={"ref_load": "/checkpoints/reference"},
+    )
+    _pin_trained_reference_step(redirected, older)
+    assert redirected.extra_config == {"ref_load": "/checkpoints/reference"}
 
     other = SlimeRecipe(ref_load="/checkpoints/other")
     _pin_trained_reference_step(other, older)
