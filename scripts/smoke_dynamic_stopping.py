@@ -9,6 +9,8 @@ shortened to four after progress is visible, and one resumed update. The final
 JSON records run/app IDs, acknowledgments, and committed checkpoint paths.
 With --extend, grow a four-step run to six, inspect its saved LR schedules,
 then resume for one update using the saved optimizer and scheduler state.
+Miles metadata inspection briefly uses an L4 for its CUDA-dependent imports;
+Slime metadata inspection uses a CPU container.
 """
 
 from __future__ import annotations
@@ -91,13 +93,44 @@ def configuration(
 
 
 def read_checkpoint_schedules(paths: list[str]) -> list[dict]:
-    """Read committed native scheduler state in a CPU container with Megatron."""
+    """Read common metadata without loading model or optimizer tensors."""
+    from pathlib import Path
+
     import torch
     from megatron.core.optimizer_param_scheduler import OptimizerParamScheduler
 
     results = []
     for path in paths:
-        saved = torch.load(f"{path}/common.pt", map_location="cpu", weights_only=False)
+        common = Path(path) / "common.pt"
+        if common.exists():
+            saved = torch.load(common, map_location="cpu", weights_only=False)
+        else:
+            from torch.distributed.checkpoint import (
+                DefaultLoadPlanner,
+                FileSystemReader,
+                load_state_dict,
+            )
+
+            reader = FileSystemReader(path)
+            keys = [
+                key
+                for key in reader.read_metadata().state_dict_metadata
+                if key.startswith("common_state/")
+            ]
+            assert len(keys) == 1, f"Unexpected common checkpoint state: {keys}"
+            # Load only the common metadata, not the model/optimizer tensors.
+            packed = {keys[0]: None}
+            load_state_dict(
+                packed,
+                reader,
+                no_dist=True,
+                planner=DefaultLoadPlanner(
+                    flatten_state_dict=False, flatten_sharded_tensors=False
+                ),
+            )
+            saved = packed[keys[0]]
+            if isinstance(saved, list) and len(saved) == 1:
+                saved = saved[0]
         state = saved["opt_param_scheduler"]
         scheduler = OptimizerParamScheduler.__new__(OptimizerParamScheduler)
         scheduler.__dict__.update(state)
@@ -128,6 +161,8 @@ def inspect_schedules(
         image=modal.Image.from_registry(registry)
         .entrypoint([])
         .env({"PYTHONPATH": f"/root/{framework}:/root/Megatron-LM"}),
+        # Miles' native checkpoint objects import CUDA-dependent libraries.
+        gpu="L4" if framework == "miles" else None,
         volumes={
             "/checkpoints": modal.Volume.from_name(
                 checkpoint["checkpoints_volume_name"]
