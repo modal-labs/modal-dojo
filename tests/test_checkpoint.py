@@ -49,6 +49,7 @@ def _patch_volume(monkeypatch, volume: _CheckpointVolume) -> None:
     monkeypatch.setattr(
         checkpoint_mod.Volume, "from_name", lambda *args, **kwargs: volume
     )
+    monkeypatch.setattr(checkpoint_mod, "dojo_volume", lambda *args, **kwargs: volume)
 
 
 def test_convert_megatron_checkpoint_to_hf_returns_hf_checkpoints_unchanged() -> None:

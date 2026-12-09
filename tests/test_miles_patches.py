@@ -97,3 +97,26 @@ def test_qkvr_cpu_merge_rewrites_factory(tmp_path, capsys):
     compile(patched, str(work), "exec")
     assert qkvr_patcher.apply(work) == 0
     assert "already applied" in capsys.readouterr().out
+
+
+def test_rollout_status_patch_handles_multiline_create_components_and_serving_update_weights(
+    tmp_path,
+):
+    work = tmp_path / "train_async.py"
+    work.write_text(
+        "async def train(args):\n"
+        "    components, actor_model, critic_model = await create_components(\n"
+        "        args,\n"
+        "    )\n"
+        "    for rollout_id in range(args.num_rollout):\n"
+        "        serving = await update_weights(\n"
+        "            args,\n"
+        "            actor_model,\n"
+        "            rollout_id=rollout_id,\n"
+        "        )\n"
+    )
+    rollout_patcher._patch_file(work)
+    patched = work.read_text()
+    assert "_tg_report('initialize_rollouts', args, None)" in patched
+    assert "_tg_report('weight_sync', args, rollout_id)" in patched
+    compile(patched, str(work), "exec")

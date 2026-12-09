@@ -13,13 +13,16 @@ from modal_dojo.train_recipes.miles_recipe.recipe import MilesRecipe
 
 @dataclass(config=ConfigDict(extra="forbid", arbitrary_types_allowed=True))
 class Qwen3_8_27B_Miles_LoRA_Recipe(MilesRecipe):
-    """Qwen3.8-27B rank-16 bridge LoRA, fully async, 131k context on 16 H200s.
+    """Qwen3.8-27B rank-16 native LoRA, fully async on Stitch, 131k context on 16 H200s.
 
-    One node trains at TP2 x DP4 and the other serves two TP4 engines.
+    One node trains at TP2 x DP4 and Stitch serves two disaggregated TP4 engines
+    outside the training cluster with ``disk-lora`` adapter sync.
     """
 
     model_config_class: ClassVar[type[ModelConfig]] = Qwen3_8_27B
-    miles_model_name: str = "qwen3.5-27B"
+    miles_model_name: str = "qwen3.8-27B"
+    megatron_to_hf_mode: str = "raw"
+    ref_load: str = "/checkpoints/Qwen3.8-27B_native_torch_dist"
 
     gpu_type: str = "H200"
     memory: int | tuple[int, int] | None = (128, 2_097_152)
@@ -27,6 +30,7 @@ class Qwen3_8_27B_Miles_LoRA_Recipe(MilesRecipe):
         default_factory=lambda: {"ephemeral_disk": 1_048_576}
     )
     colocate: bool = False
+    stitch: bool = True
     actor_num_gpus_per_node: int = 8
     rollout_num_gpus: int | None = 8
     rollout_num_gpus_per_engine: int = 4

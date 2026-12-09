@@ -231,3 +231,22 @@ def test_wait_all_closes_each_run_when_that_run_is_done(monkeypatch, fake_volume
     assert stopped == ["ap-a", "ap-b"]
     assert sleeps == [0.01]
     assert second.status is TrainingRunStatus.COMPLETED
+
+
+def test_close_stops_companion_stitch_app(monkeypatch, fake_volume):
+    stopped: list[str] = []
+    stopped_deployed: list[str] = []
+    monkeypatch.setattr("modal_dojo.common.modal_lifecycle.stop_app", stopped.append)
+    monkeypatch.setattr(
+        "modal_dojo.common.modal_lifecycle.stop_deployed_app", stopped_deployed.append
+    )
+
+    run = _run(TrainingRunStatus.RUNNING)
+    run.modal_app_id = "ap-train-1"
+    run.metadata = {"stitch_app_name": "stitch-run-123"}
+
+    run.close()
+    run.close()  # idempotent
+
+    assert stopped == ["ap-train-1"]
+    assert stopped_deployed == ["stitch-run-123"]

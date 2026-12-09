@@ -441,13 +441,16 @@ class TrainingRun(BaseModel):
         return list(runs)
 
     def close(self) -> None:
-        """Stop the detached Modal app. Safe to call more than once."""
+        """Stop the detached Modal app (and any companion Stitch rollout app). Safe to call more than once."""
         if self._closed:
             return
         self._closed = True
-        from modal_dojo.common.modal_lifecycle import stop_app
+        from modal_dojo.common.modal_lifecycle import stop_app, stop_deployed_app
 
         stop_app(self.modal_app_id)
+        stitch_app_name = (self.metadata or {}).get("stitch_app_name")
+        if isinstance(stitch_app_name, str) and stitch_app_name:
+            stop_deployed_app(stitch_app_name)
 
     def __enter__(self) -> "TrainingRun":
         return self
