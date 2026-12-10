@@ -104,6 +104,7 @@ def keep_iteration_directory(src: str) -> str:
     """Keep all nodes' shards in one directory across both Miles converter APIs."""
     rename_calls = (
         "publish_as_release(args.save)",
+        "publish_as_release(args.backend.save)",
         "shutil.move(source_dir, target_dir)",
     )
     matches = [call for call in rename_calls if src.count(call) == 1]
