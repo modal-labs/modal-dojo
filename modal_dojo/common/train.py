@@ -30,6 +30,7 @@ from modal_dojo.common.batch_size_inference import (
 from modal_dojo.common.memory_estimate import maybe_warn_gpu_oom
 from modal_dojo.common.modal_urls import modal_app_dashboard_url
 from modal_dojo.common.models import ModelConfig
+from modal_dojo.common.report_relay import is_relay_url
 from modal_dojo.common.run import TrainingRun, metric_run_id_for_attempt
 from modal_dojo.common.run_image import run_image_id
 from modal_dojo.common.status import (
@@ -256,7 +257,7 @@ class TrainStatusDisplay:
             body.add_row("Dataset", self.dataset_name)
         body.add_row("Framework", self.framework)
 
-        if self.framework_status_url:
+        if self.framework_status_url and not is_relay_url(self.framework_status_url):
             base = self.framework_status_url.replace(
                 "/api/framework-status", ""
             ).rstrip("/")

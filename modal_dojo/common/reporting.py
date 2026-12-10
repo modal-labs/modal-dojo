@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from modal_dojo.common.report_relay import is_relay_url, post_through_relay
 from modal_dojo.common.sample_extraction import _coerce_float
 
 # Legacy env names kept for backwards compatibility with older images.
@@ -480,17 +481,20 @@ def _post(item: dict[str, Any]) -> bool:
     token = _report_token()
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    request = Request(
-        url,
-        data=body,
-        headers=headers,
-        method="POST",
-    )
     result = "failed"
     failure_reason: dict[str, Any] | None = None
     try:
-        with urlopen(request, timeout=timeout) as response:
-            response.read()
+        if is_relay_url(url):
+            post_through_relay(url, body, headers.get("Authorization", ""), timeout)
+        else:
+            request = Request(
+                url,
+                data=body,
+                headers=headers,
+                method="POST",
+            )
+            with urlopen(request, timeout=timeout) as response:
+                response.read()
         result = "ok"
     except (OSError, URLError) as exc:
         failure_reason = {

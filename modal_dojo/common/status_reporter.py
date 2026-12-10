@@ -27,6 +27,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from modal_dojo.common.report_relay import is_relay_url, post_through_relay
 
 # Shared with slime's phase_reporting, whose rollout payloads can be 100KB+ —
 # size the queue for bursts of per-step rollout/advantage items.
@@ -96,13 +97,16 @@ def _post(item: dict[str, Any]) -> None:
 
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    request = Request(
-        url,
-        data=body,
-        headers=headers,
-        method="POST",
-    )
     try:
+        if is_relay_url(url):
+            post_through_relay(url, body, headers.get("Authorization", ""), timeout)
+            return
+        request = Request(
+            url,
+            data=body,
+            headers=headers,
+            method="POST",
+        )
         with urlopen(request, timeout=timeout) as response:
             response.read()
     except (HTTPError, OSError, URLError):
