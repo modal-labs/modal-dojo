@@ -18,7 +18,7 @@ from pathlib import Path
 TARGET = Path("/root/miles/miles/backends/sglang_utils/sglang_router_api_client.py")
 MARKER = "MODAL_DOJO_ROUTER_REGISTRATION_READY_V1"
 GUARD = """
-        if not use_legacy_api and response.status_code == 202:
+        if response.status_code == 202:
             await _dojo_wait_for_router_worker(
                 self.router_url, worker_url, response.json().get("worker_id")
             )

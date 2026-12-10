@@ -122,6 +122,7 @@ class DeepSeek_V4_1_Flash_LoRA_Recipe(DeepSeek_V4_1_Flash_Recipe):
     # The GPU-resident Engram tables add ~24 GiB per TP8 rank to the
     # ~88 GiB serving weights. Leave ~14 GiB outside the static pool.
     sglang_mem_fraction_static: float = 0.9
+    sglang_max_running_requests: int = 64
     sglang_disable_cuda_graph: bool = False
     sglang_cuda_graph_max_bs_decode: int = 16
     sglang_tool_call_parser: str = "deepseekv41"
