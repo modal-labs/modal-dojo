@@ -38,9 +38,6 @@ def _lora_environment() -> dict[str, str]:
     return {
         **environment,
         "SGLANG_OPT_DEEPGEMM_HC_PRENORM": "0",
-        # Adapter-only synchronization leaves room for the TP-sharded Engram
-        # tables on H200; avoid host-memory lookups on every decode step.
-        "SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE": "0",
         # Load cuBLAS kernels before expert collectives can overlap their first
         # initialization (CUDA's lazy-loader can stall in cuKernelSetAttribute).
         "CUDA_MODULE_LOADING": "EAGER",
@@ -112,6 +109,8 @@ class DeepSeek_V4_1_Flash_LoRA_Recipe(DeepSeek_V4_1_Flash_Recipe):
     kl_loss_type: str = "k3"
     calculate_per_token_loss: bool = True
 
+    # Adapter-only synchronization leaves room for the TP-sharded Engram
+    # tables on H200; avoid host-memory lookups on every decode step.
     sglang_engram_config: str | None = None
     sglang_context_length: int = 32768
     sglang_lora_backend: str = "triton"
