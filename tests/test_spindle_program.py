@@ -1,10 +1,22 @@
 """Custom Tinker programs through SpindleRecipe."""
 
+import tomllib
+from pathlib import Path
+
 import pytest
 
 from modal_dojo.common.errors import DojoConfigError
 
 MODEL = "Qwen/Qwen3.5-2B"
+
+
+def test_spindle_lock_uses_meteorjson_instead_of_orjson():
+    lock_path = Path(__file__).resolve().parents[1] / "uv.lock"
+    with lock_path.open("rb") as lock_file:
+        packages = {package["name"] for package in tomllib.load(lock_file)["package"]}
+
+    assert {"meteorjson", "meteorjson-orjson"} <= packages
+    assert "orjson" not in packages
 
 
 def test_custom_program_uses_backend_requirements_and_no_implicit_retries(monkeypatch):
