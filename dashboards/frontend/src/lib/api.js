@@ -114,7 +114,7 @@ export async function fetchRunRollouts(trainingRunId, { signal } = {}) {
     `${SERVER}/runs/${encodeURIComponent(trainingRunId)}/rollouts`,
     { signal },
   );
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error(await getErrorFromResponse(res));
   const data = await res.json();
   if (!Array.isArray(data)) return [];
   return data
@@ -125,7 +125,8 @@ export async function fetchRunRollouts(trainingRunId, { signal } = {}) {
       total: Number(item.total) || 0,
       episode_count:
         item.episode_count == null ? null : Number(item.episode_count) || 0,
-      mean: typeof item.mean === "number" ? item.mean : Number(item.mean) || 0,
+      mean: item.mean == null ? null : Number(item.mean),
+      reward_source: item.reward_source ?? null,
       reward_stats:
         item.reward_stats && typeof item.reward_stats === "object" ? item.reward_stats : null,
       rollout_time: Number.isFinite(Number(item.rollout_time))
@@ -153,7 +154,7 @@ export async function fetchRunAdvantages(trainingRunId, { signal } = {}) {
     `${SERVER}/runs/${encodeURIComponent(trainingRunId)}/advantages`,
     { signal },
   );
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error(await getErrorFromResponse(res));
   const data = await res.json();
   if (!Array.isArray(data)) return [];
   return data

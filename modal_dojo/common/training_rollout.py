@@ -217,7 +217,8 @@ class TrainingRolloutSummary(BaseModel):
     created_at: int
     total: int
     episode_count: int | None = None
-    mean: float
+    mean: float | None
+    reward_source: str | None = None
     reward_stats: dict[str, Any] | None = None
     export_size_bytes: int | None = None
     rollout_time: float | None = None

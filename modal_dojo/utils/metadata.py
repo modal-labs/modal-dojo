@@ -639,22 +639,23 @@ def vol_list_prefix(store: MetadataStore | str, prefix: str) -> list[dict[str, A
     matching files. Used to gather the per-DP-rank shards of one
     ``(run, rollout)`` without reading the whole store.
     """
-    from modal.exception import NotFoundError
-
-    vol = _metadata_volume()
-    _safe_reload(vol)
-    results: list[dict[str, Any]] = []
-    try:
-        for entry in vol.iterdir(_store_path(store)):
-            if not entry.path.endswith(".json"):
-                continue
-            name = entry.path.rsplit("/", 1)[-1][: -len(".json")]
-            if not name.startswith(prefix):
-                continue
-            results.append(json.loads(b"".join(vol.read_file(entry.path))))
-    except (FileNotFoundError, NotFoundError):
-        return results
-    return results
+    entries, failure = cast(
+        tuple[list[dict[str, Any]], BaseException | None],
+        _list_metadata_entries(store),
+    )
+    if failure is not None:
+        raise failure
+    matching = [
+        entry
+        for entry in entries
+        if entry["path"].rsplit("/", 1)[-1][: -len(".json")].startswith(prefix)
+    ]
+    # Reuse the bounded reader and its rate-limit retries. Serial reads make
+    # advantage-history requests exceed the proxy timeout on longer runs.
+    records, failure = _read_metadata_records(matching)
+    if failure is not None:
+        raise failure
+    return records
 
 
 def vol_remove_keys_with_prefix(store: MetadataStore | str, prefix: str) -> int:
