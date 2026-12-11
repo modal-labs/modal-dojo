@@ -126,7 +126,6 @@ def build_spindle_app(
         .uv_pip_install(
             *spindle_requirements(),
             extra_options=f"--excludes {excludes_path}",
-            uv_version="0.13.5",
         )
         .add_local_python_source("modal_dojo", copy=True)
     )
