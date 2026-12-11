@@ -35,12 +35,10 @@ def _lora_image_commands() -> list[str]:
 def _lora_environment() -> dict[str, str]:
     environment = DeepSeek_V4_1_Flash_Recipe().environment
     environment.pop("NCCL_CUMEM_ENABLE", None)
+    environment.pop("MODAL_DOJO_CHECKPOINT_COMMIT_TIMEOUT_SECONDS", None)
     return {
         **environment,
         "SGLANG_OPT_DEEPGEMM_HC_PRENORM": "0",
-        # Adapter-only synchronization leaves room for the TP-sharded Engram
-        # tables on H200; avoid host-memory lookups on every decode step.
-        "SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE": "0",
         # Load cuBLAS kernels before expert collectives can overlap their first
         # initialization (CUDA's lazy-loader can stall in cuKernelSetAttribute).
         "CUDA_MODULE_LOADING": "EAGER",
@@ -112,6 +110,8 @@ class DeepSeek_V4_1_Flash_LoRA_Recipe(DeepSeek_V4_1_Flash_Recipe):
     kl_loss_type: str = "k3"
     calculate_per_token_loss: bool = True
 
+    # Adapter-only synchronization leaves room for the TP-sharded Engram
+    # tables on H200; avoid host-memory lookups on every decode step.
     sglang_engram_config: str | None = None
     sglang_context_length: int = 32768
     sglang_lora_backend: str = "triton"
@@ -123,6 +123,7 @@ class DeepSeek_V4_1_Flash_LoRA_Recipe(DeepSeek_V4_1_Flash_Recipe):
     # The GPU-resident Engram tables add ~24 GiB per TP8 rank to the
     # ~88 GiB serving weights. Leave ~14 GiB outside the static pool.
     sglang_mem_fraction_static: float = 0.9
+    sglang_max_running_requests: int = 64
     sglang_disable_cuda_graph: bool = False
     sglang_cuda_graph_max_bs_decode: int = 16
     sglang_tool_call_parser: str = "deepseekv41"

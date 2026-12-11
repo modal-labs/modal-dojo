@@ -106,10 +106,12 @@ class DeepSeek_V4_1_Flash_Recipe(MilesRecipe):
             "SGLANG_HEALTH_CHECK_TIMEOUT": "900",
             "SGLANG_DG_CACHE_DIR_PER_PROCESS": "1",
             "SGLANG_OPT_FP8_WO_A_GEMM": "0",
+            "SGLANG_OPT_DEEPGEMM_HC_PRENORM": "0",
             "SGLANG_OPT_FUSE_WQA_WKV": "0",
             "SGLANG_DISABLE_MULTIMEM_AG": "1",
             "TORCHINDUCTOR_COMPILE_THREADS": "1",
             "PYTHONFAULTHANDLER": "1",
+            "MODAL_DOJO_CHECKPOINT_COMMIT_TIMEOUT_SECONDS": "3600",
             # Paired with --deterministic-mode below.
             "NCCL_ALGO": "Ring",
             "NVTE_ALLOW_NONDETERMINISTIC_ALGO": "0",
