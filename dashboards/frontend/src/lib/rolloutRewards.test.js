@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { distributionEndpoints, hasRecordedReward } from "./rolloutRewards.js";
-import { fetchRunRollouts } from "./api.js";
+import { fetchRunAdvantages, fetchRunRollouts } from "./api.js";
 
 test("unknown rewards stay unknown and actual zero rewards remain visible", async (t) => {
   t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify([
@@ -20,7 +20,9 @@ test("failed summary reads reject instead of clearing the caller's last good row
   t.mock.method(globalThis, "fetch", async () => new Response(
     JSON.stringify({ detail: "Rollout reward metrics unavailable" }), { status: 503 },
   ));
-  await assert.rejects(fetchRunRollouts("example"), /HTTP 503: Rollout reward metrics unavailable/);
+  for (const fetchRows of [fetchRunRollouts, fetchRunAdvantages]) {
+    await assert.rejects(fetchRows("example"), /HTTP 503: Rollout reward metrics unavailable/);
+  }
 });
 
 test("advantage endpoints do not depend on uploaded conversation samples", () => {
