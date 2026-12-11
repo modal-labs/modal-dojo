@@ -29,6 +29,7 @@ dependencies = [
 [project.optional-dependencies]
 # tinker-cookbook client for an existing Spindle server.
 spindle = [
+    "meteorjson[orjson]~=3.13.0",
     "tinker==0.35.0",
     "tml-renderers==0.2.0",
     "tinker-cookbook==0.5.9",
@@ -37,6 +38,9 @@ spindle-deploy = [
     "modal-dojo[spindle]",
     "modal-spindle==0.1.8; python_version == '3.12'",
 ]
+
+[tool.uv]
+exclude-dependencies = ["orjson"]
 
 [tool.uv.sources]
 modal-spindle = { git = "https://github.com/modal-projects/spindle.git", rev = "d23774980fb804eeca378930d19adcaede67c2f0" }

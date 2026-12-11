@@ -1,10 +1,70 @@
 """Custom Tinker programs through SpindleRecipe."""
 
+import tomllib
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import modal
 import pytest
 
+from modal_dojo import common
+from modal_dojo.common import launcher_helpers
 from modal_dojo.common.errors import DojoConfigError
+from modal_dojo.frameworks.spindle.app import build_spindle_app
 
 MODEL = "Qwen/Qwen3.5-2B"
+
+
+def test_spindle_lock_uses_meteorjson_instead_of_orjson():
+    lock_path = Path(__file__).resolve().parents[1] / "uv.lock"
+    with lock_path.open("rb") as lock_file:
+        packages = {package["name"] for package in tomllib.load(lock_file)["package"]}
+
+    assert {"meteorjson", "meteorjson-orjson"} <= packages
+    assert "orjson" not in packages
+
+
+def test_spindle_driver_image_excludes_orjson(monkeypatch):
+    image = MagicMock()
+    for method in (
+        "apt_install",
+        "run_commands",
+        "uv_pip_install",
+        "add_local_python_source",
+    ):
+        getattr(image, method).return_value = image
+    monkeypatch.setattr(modal.Image, "debian_slim", lambda **kwargs: image)
+    monkeypatch.setattr(modal, "App", MagicMock())
+    monkeypatch.setattr(
+        launcher_helpers, "resolve_caller_context", lambda: (None, None)
+    )
+    monkeypatch.setattr(
+        launcher_helpers,
+        "create_training_volumes",
+        lambda *args, **kwargs: (None, "/checkpoints", {"/checkpoints": None}),
+    )
+    monkeypatch.setattr(common, "hf_secrets", list)
+    monkeypatch.setattr(common, "proxy_auth_secrets", list)
+    recipe = SimpleNamespace(
+        program=SimpleNamespace(model_name=MODEL),
+        requirements=None,
+        image_overlay=None,
+        secrets=[],
+        cpu=1,
+        memory=1024,
+        max_retries=0,
+    )
+    connection = SimpleNamespace(base_url=None, app_name=None, driver_secrets=list)
+
+    build_spindle_app(recipe, "run-test", "/checkpoints", connection=connection)
+
+    (command,) = image.run_commands.call_args.args
+    excludes_path = command.split(" > ", 1)[1]
+    assert command.startswith("printf '%s\\n' orjson > ")
+    install = image.uv_pip_install.call_args
+    assert "meteorjson[orjson]~=3.13.0" in install.args
+    assert install.kwargs["extra_options"] == f"--excludes {excludes_path}"
 
 
 def test_custom_program_uses_backend_requirements_and_no_implicit_retries(monkeypatch):
