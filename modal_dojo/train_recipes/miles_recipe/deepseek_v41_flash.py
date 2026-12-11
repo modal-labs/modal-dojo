@@ -111,6 +111,7 @@ class DeepSeek_V4_1_Flash_Recipe(MilesRecipe):
             "SGLANG_DISABLE_MULTIMEM_AG": "1",
             "TORCHINDUCTOR_COMPILE_THREADS": "1",
             "PYTHONFAULTHANDLER": "1",
+            "MODAL_DOJO_CHECKPOINT_COMMIT_TIMEOUT_SECONDS": "3600",
             # Paired with --deterministic-mode below.
             "NCCL_ALGO": "Ring",
             "NVTE_ALLOW_NONDETERMINISTIC_ALGO": "0",

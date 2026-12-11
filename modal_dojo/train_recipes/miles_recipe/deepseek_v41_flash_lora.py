@@ -35,6 +35,7 @@ def _lora_image_commands() -> list[str]:
 def _lora_environment() -> dict[str, str]:
     environment = DeepSeek_V4_1_Flash_Recipe().environment
     environment.pop("NCCL_CUMEM_ENABLE", None)
+    environment.pop("MODAL_DOJO_CHECKPOINT_COMMIT_TIMEOUT_SECONDS", None)
     return {
         **environment,
         "SGLANG_OPT_DEEPGEMM_HC_PRENORM": "0",
