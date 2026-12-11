@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets as _secrets
@@ -1520,9 +1521,43 @@ def fastapi_app():
         response_model=list[TrainingRolloutSummary],
     )
     async def list_run_rollouts(training_run_id: str):
-        return await run_in_threadpool(
+        summaries = await run_in_threadpool(
             TrainingRolloutResult.list_summaries_for_run, training_run_id
         )
+        if not any(row.total == 0 for row in summaries):
+            return summaries
+
+        # Resolve exact rollout steps before the chart API downsamples metrics.
+        # A failed read must fail the request so clients retain their last good
+        # summaries, rather than replacing recorded rewards with unknowns.
+        entry = await _metric_entry_for(training_run_id)
+        async with entry.lock:
+            if (
+                entry.loaded_at is None
+                or time.monotonic() - entry.loaded_at >= METRIC_READ_TTL_S
+            ):
+                try:
+                    await _load_metrics(training_run_id, entry)
+                except Exception as exc:
+                    raise HTTPException(
+                        status_code=503, detail="Rollout reward metrics unavailable"
+                    ) from exc
+            key = "rollout/episode_raw_reward"
+            for row in summaries:
+                if row.total > 0:
+                    continue
+                value = entry.metrics.table.get(row.rollout_id, {}).get(key)
+                axis = entry.metrics.step_keys.get(row.rollout_id, {}).get(key)
+                row.mean = (
+                    float(value)
+                    if isinstance(value, (int, float))
+                    and math.isfinite(value)
+                    and axis in (None, "rollout/step")
+                    else None
+                )
+                row.reward_stats = None
+                row.reward_source = key if row.mean is not None else None
+        return summaries
 
     @web.get("/api/runs/{training_run_id}/rollouts/{rollout_id}")
     async def get_run_rollout(training_run_id: str, rollout_id: int):

@@ -294,3 +294,108 @@ def test_metric_series_splits_the_table_per_key_and_downsamples():
     assert list(out) == ["a", "x"]
     assert out["a"] == [[3, 1.0, None]]
     assert out["x"] == [[0, 0.0, 100.0], [9, 9.0, 109.0]]
+
+
+# Rollout summaries need exact per-step rewards, not the sampled chart series.
+def _rollout_summaries(run_id, rows):
+    from modal_dojo.common.training_rollout import TrainingRolloutResult
+
+    metadata.vol_put_summary_items(
+        TrainingRolloutResult.summary_store(run_id),
+        [
+            dict(training_run_id=run_id, created_at=100, total=0, mean=0.0, **row)
+            for row in rows
+        ],
+    )
+
+
+def test_rollout_rewards_are_unsampled_and_do_not_rewrite_storage(
+    fake_volume, monkeypatch, tmp_path
+):
+    _save_run()
+    _rollout_summaries(RUN_ID, [dict(rollout_id=i) for i in range(2000)])
+    key = "rollout/episode_raw_reward"
+    metrics = RunMetrics()
+    metrics.merge_points(
+        [
+            MetricPoint(step=i, metrics={key: i / 2000}, step_key="rollout/step")
+            for i in range(2000)
+        ]
+    )
+    for chunk in ["chunk-000000", "chunk-000001"]:
+        metadata.vol_put(STORE, chunk, metrics.chunk_payload(chunk))
+    with _client(monkeypatch, tmp_path) as client:
+        rows = client.get(f"/api/runs/{RUN_ID}/rollouts").json()
+    assert len(rows) == 2000
+    assert [row["mean"] for row in rows] == [i / 2000 for i in range(2000)]
+    assert all(row["reward_source"] == key for row in rows)
+    from modal_dojo.common.training_rollout import TrainingRolloutResult
+
+    assert all(
+        row.mean == 0 for row in TrainingRolloutResult.list_summaries_for_run(RUN_ID)
+    )
+
+
+def test_rollout_rewards_preserve_samples_and_validate_each_steps_axis(
+    fake_volume, monkeypatch, tmp_path
+):
+    from modal_dojo.common.training_rollout import TrainingRolloutResult
+
+    _save_run()
+    _rollout_summaries(RUN_ID, [dict(rollout_id=i) for i in range(30, 36)])
+    TrainingRolloutResult(
+        training_run_id=RUN_ID,
+        rollout_id=36,
+        samples=[{"score": 0.4}, {"score": 0.8}],
+    ).save()
+    key = "rollout/episode_raw_reward"
+    metrics = RunMetrics()
+    metrics.merge_points(
+        [
+            MetricPoint(step=30, metrics={key: 0}, step_key="rollout/step"),
+            MetricPoint(step=31, metrics={key: 0.9}, step_key="train/step"),
+            MetricPoint(step=32, metrics={key: 0.8}),
+            MetricPoint(step=33, metrics={"rollout/rewards": -0.1}),
+            MetricPoint(step=34, metrics={key: float("nan")}),
+            MetricPoint(step=35, metrics={key: float("inf")}),
+            MetricPoint(step=36, metrics={key: 0.99}, step_key="rollout/step"),
+        ]
+    )
+    metadata.vol_put(STORE, "chunk-000000", metrics.chunk_payload("chunk-000000"))
+    with _client(monkeypatch, tmp_path) as client:
+        rows = client.get(f"/api/runs/{RUN_ID}/rollouts").json()
+    assert [row["mean"] for row in rows[:6]] == [0, None, 0.8, None, None, None]
+    assert rows[-1]["mean"] == 0.6000000000000001
+    assert rows[-1]["reward_stats"]["p50"] == 0.6000000000000001
+    assert rows[-1]["reward_source"] is None
+
+
+def test_rollout_reward_read_failure_is_retryable(fake_volume, monkeypatch, tmp_path):
+    _save_run()
+    _rollout_summaries(RUN_ID, [dict(rollout_id=30)])
+    original_list = _dashboard._metadata_vol_list
+    failed = False
+
+    async def fail_metrics(store, **kwargs):
+        if str(store) == STORE and failed:
+            raise RuntimeError("temporary unavailable volume")
+        return await original_list(store, **kwargs)
+
+    monkeypatch.setattr(_dashboard, "_metadata_vol_list", fail_metrics)
+    with _client(monkeypatch, tmp_path) as client:
+        assert (
+            client.post(
+                "/api/metric-points",
+                headers=AUTH,
+                json=_batch([(30, {"rollout/episode_raw_reward": 0.8})]),
+            ).status_code
+            == 200
+        )
+        path = f"/api/runs/{RUN_ID}/rollouts"
+        assert client.get(path).json()[0]["mean"] == 0.8
+        at = time.monotonic()
+        monkeypatch.setattr(_dashboard.time, "monotonic", lambda: at + 20)
+        failed = True
+        assert client.get(path).status_code == 503
+        failed = False
+        assert client.get(path).json()[0]["mean"] == 0.8

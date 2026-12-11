@@ -38,7 +38,7 @@
     fetchRunMetrics,
   } from "../lib/api.js";
   import { formatMetricValue } from "../lib/metricSeries.js";
-  import { hasRecordedReward, withReportedRewards } from "../lib/rolloutRewards.js";
+  import { hasRecordedReward, distributionEndpoints } from "../lib/rolloutRewards.js";
   import { groupByRollout, rolloutIndex, rolloutScores } from "../lib/rolloutGrouping.js";
   import { normalizeMetricLinks } from "../lib/metricLinks.js";
   import { PERCENTILE_LINES, percentileRowFields } from "../lib/percentileLines.js";
@@ -314,7 +314,6 @@
   let rolloutSummaries = $state([]);
   let rolloutsLoading = $state(false);
   let rolloutsError = $state("");
-  let rewardMetricsError = $state("");
   let expandedRolloutId = $state(null);
   let expandedRollout = $state(null);
   let expandedRolloutLoading = $state(false);
@@ -582,18 +581,7 @@
       const wasEmpty = untrack(() => rolloutSummaries.length === 0);
       const rows = await fetchRunRollouts(runId, { signal });
       if (signal?.aborted) return;
-      let metrics = null;
-      rewardMetricsError = "";
-      if (rows.some((row) => row.total === 0)) {
-        try {
-          metrics = await fetchRunMetrics(runId, { signal });
-        } catch (err) {
-          if (signal?.aborted) return;
-          rewardMetricsError = "Couldn't load recorded reward metrics. See the Metrics tab or retry.";
-        }
-      }
-      if (signal?.aborted) return;
-      rolloutSummaries = withReportedRewards(rows, metrics);
+      rolloutSummaries = rows;
       rolloutsError = "";
 
       // Reveal the first rollout
@@ -613,6 +601,7 @@
       ) {
         clearPendingRolloutLink();
       }
+      return true;
     } catch (err) {
       if (signal?.aborted) return;
       // Keep the rollouts we already have on a transient poll failure — only
@@ -755,7 +744,6 @@
     runId;
     rolloutSummaries = [];
     rolloutsError = "";
-    rewardMetricsError = "";
     runTimings = {};
     runTimingsSerialized = "{}";
     timingFailures = 0;
@@ -809,14 +797,28 @@
     if (!id || runMissing || (tab !== "summary" && tab !== "rollouts")) return;
 
     const controller = new AbortController();
-    if (!isSftRun) {
-      rolloutsLoading = true;
-      void loadRollouts(controller.signal);
-    }
+    let inFlight = false;
+    let finalLoadDone = false;
+    const pollRollouts = async () => {
+      if (isSftRun || inFlight || controller.signal.aborted) return;
+      const status = String(run?.status || "").toLowerCase();
+      const final = status && status !== "running";
+      if (final && finalLoadDone) return;
+      inFlight = true;
+      try {
+        const ok = await loadRollouts(controller.signal);
+        if (final && ok) finalLoadDone = true;
+      } finally {
+        inFlight = false;
+      }
+    };
+    if (!isSftRun) rolloutsLoading = true;
+    void untrack(pollRollouts);
     void loadTimings(controller.signal);
 
-    // Poll while the run is active so new rollouts stream in.
     const interval = window.setInterval(() => {
+      // Retry failed final reads independently of timing's completion state.
+      void pollRollouts();
       const status = String(run?.status || "").toLowerCase();
       if (
         status &&
@@ -826,9 +828,6 @@
           timingStaleFailures >= MAX_TERMINAL_TIMING_STALE_READS)
       )
         return;
-      if (!isSftRun && (!status || status === "running")) {
-        void loadRollouts(controller.signal);
-      }
       void loadTimings(controller.signal);
     }, 5000);
 
@@ -858,7 +857,11 @@
     expandedRolloutId = rolloutId;
     expandedRollout = null;
     closeBucket();
-    if (rolloutSummaries.find((row) => row.rollout_id === rolloutId)?.total === 0) return;
+    if (rolloutSummaries.find((row) => row.rollout_id === rolloutId)?.total === 0) {
+      expandedRolloutLoading = false;
+      clearPendingRolloutLink();
+      return;
+    }
     expandedRolloutLoading = true;
     try {
       const detail = await fetchRollout(runId, rolloutId);
@@ -1067,16 +1070,12 @@
   // Score-distribution comparison: the first rollout (step 0) vs the most
   // recent one, to see how sample scores shifted over training.
   let sampledRollouts = $derived(rolloutSummaries.filter((row) => row.total > 0));
-  let firstRolloutId = $derived(
-    sampledRollouts.length
-      ? Math.min(...sampledRollouts.map((r) => Number(r.rollout_id) || 0))
-      : null,
-  );
-  let lastRolloutId = $derived(
-    sampledRollouts.length
-      ? Math.max(...sampledRollouts.map((r) => Number(r.rollout_id) || 0))
-      : null,
-  );
+  let scoreEndpoints = $derived(distributionEndpoints(sampledRollouts));
+  let advantageEndpoints = $derived(distributionEndpoints(advantageSteps));
+  let firstScoreId = $derived(scoreEndpoints[0]);
+  let lastScoreId = $derived(scoreEndpoints[1]);
+  let firstAdvantageId = $derived(advantageEndpoints[0]);
+  let lastAdvantageId = $derived(advantageEndpoints[1]);
   let scoreDist = $state(null);
 
   // Grouped-bar histogram of two value sets (first vs latest), sharing a common
@@ -1146,8 +1145,8 @@
   $effect(() => {
     if (activeTab !== "summary") return;
     const id = runId;
-    const fId = firstRolloutId;
-    const lId = lastRolloutId;
+    const fId = firstScoreId;
+    const lId = lastScoreId;
     if (!id || fId == null || lId == null) {
       scoreDist = null;
       return;
@@ -1182,8 +1181,8 @@
   $effect(() => {
     if (activeTab !== "summary") return;
     const id = runId;
-    const fId = firstRolloutId;
-    const lId = lastRolloutId;
+    const fId = firstAdvantageId;
+    const lId = lastAdvantageId;
     if (!id || fId == null || lId == null) {
       advantageDist = null;
       return;
@@ -1375,9 +1374,6 @@
           {:else if !rolloutSummaries.length}
             <div class="detail-empty">No rollouts recorded yet.</div>
           {:else}
-            {#if rewardMetricsError}
-              <div class="detail-empty" role="status">{rewardMetricsError}</div>
-            {/if}
             <div class="rollout-chart">
               {#if !rewardChartData.length}
                 <div class="detail-empty">No reward data recorded for these steps.</div>
@@ -1407,7 +1403,7 @@
               {/if}
               {#if rolloutSummaries.some((row) => row.reward_source)}
                 <div class="text-[11px] text-(--muted) mt-[6px]">
-                  Steps without uploaded samples use the reported raw episode reward. Sample distributions are unavailable for those steps.
+                  Some rewards use the reported raw episode reward. Percentile bands require sample-derived statistics.
                 </div>
               {/if}
             </div>
@@ -1461,7 +1457,7 @@
                   />
                 </div>
                 <div class="rollout-chart">
-                  <div class="rollout-chart-title">Advantage distribution: rollout {firstRolloutId} vs latest</div>
+                  <div class="rollout-chart-title">Advantage distribution: rollout {firstAdvantageId} vs latest</div>
                   {#if advantageDist}
                     <ComparativeBarChart
                       categories={distCategories(advantageDist)}
