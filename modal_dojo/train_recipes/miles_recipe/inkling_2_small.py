@@ -99,6 +99,9 @@ class Inkling_2_Small_LoRA_256k_Recipe(MilesRecipe):
     recompute_method: str | None = "uniform"
     recompute_num_layers: int | None = 1
     max_tokens_per_gpu: MicroBatchSize = 262144
+    train_env_vars: dict | str | None = field(
+        default_factory=lambda: {"INKLING2_ATTENTION_BUCKET": "32768"}
+    )
     offload_train_target: str = "disk"
     offload_train_disk_dir: str = "/tmp/miles_train_offload"
 

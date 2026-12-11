@@ -227,8 +227,13 @@ def relative_attention(
     The upstream [T, 48, 1024] relative-bias projection and its fp32 copy alone
     exceed the available memory at 256k. Recompute one query chunk at a time;
     this does not truncate attention or introduce a sliding window.
+
+    ``INKLING2_ATTENTION_BUCKET`` pads the keys to a multiple of that many tokens.
     """
+    import os
+
     import torch
+    from torch.nn import functional as F
     from torch.nn.attention.flex_attention import AuxRequest, create_block_mask
     from torch.utils.checkpoint import checkpoint
 
@@ -238,6 +243,15 @@ def relative_attention(
     )
     layout = (tuple(seqlens), window)
     total = q.shape[0]
+    bucket = int(os.environ.get("INKLING2_ATTENTION_BUCKET", "0"))
+    if bucket % chunk_size:
+        raise ValueError("The attention bucket must be a multiple of the query chunk")
+    padded = -(-total // bucket) * bucket if bucket else total
+    if padded != total:
+        rows = (0, 0, 0, 0, 0, padded - total)
+        q, k, v, r = (F.pad(x, rows) for x in (q, k, v, r))
+        segment = F.pad(segment, (0, padded - total), value=-1)
+    real = torch.tensor(total, device=q.device)
     if block_mask_cache.get("layout") != layout:
         block_mask_cache.clear()
         block_mask_cache["layout"] = layout
@@ -274,18 +288,22 @@ def relative_attention(
             absolute = q_idx + offset
             keep = (q_idx < query_len) & (absolute >= kv_idx)
             keep = keep & (
-                segment[absolute.clamp(max=total - 1)]
-                == segment[kv_idx.clamp(max=total - 1)]
+                segment[absolute.clamp(max=padded - 1)]
+                == segment[kv_idx.clamp(max=padded - 1)]
             )
             if window is not None:
                 keep = keep & (absolute - kv_idx <= window)
-            return keep
+            if not bucket:
+                return keep
+            return torch.where(
+                (absolute < real) | (q_idx >= query_len), keep, absolute == kv_idx
+            )
 
         return mask_mod
 
     outputs, lses = [], []
-    for start in range(0, q.shape[0], chunk_size):
-        end = min(start + chunk_size, q.shape[0])
+    for start in range(0, total, chunk_size):
+        end = min(start + chunk_size, padded)
         offset = torch.tensor(start, device=q.device)
         key = (start, end)
         if key not in block_mask_cache:
@@ -312,8 +330,9 @@ def relative_attention(
             if torch.is_grad_enabled()
             else attend(*inputs)
         )
-        outputs.append(output)
-        lses.append(lse)
+        keep = min(end, total) - start
+        outputs.append(output[:keep])
+        lses.append(lse[:keep])
     return torch.cat(outputs), torch.cat(lses)
 
 
