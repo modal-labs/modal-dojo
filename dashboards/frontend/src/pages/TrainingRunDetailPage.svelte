@@ -38,7 +38,6 @@
     fetchRunMetrics,
   } from "../lib/api.js";
   import { formatMetricValue } from "../lib/metricSeries.js";
-  import { hasRecordedReward, distributionEndpoints } from "../lib/rolloutRewards.js";
   import { groupByRollout, rolloutIndex, rolloutScores } from "../lib/rolloutGrouping.js";
   import { normalizeMetricLinks } from "../lib/metricLinks.js";
   import { PERCENTILE_LINES, percentileRowFields } from "../lib/percentileLines.js";
@@ -259,6 +258,10 @@
     activeTab = DEFAULT_TAB;
     if (!embedded) history.replaceState({}, "", urlForTab(DEFAULT_TAB));
   });
+
+  function hasRecordedReward(row) {
+    return typeof row.mean === "number" && Number.isFinite(row.mean);
+  }
 
   function formatMean(value) {
     if (typeof value !== "number" || !Number.isFinite(value)) return "—";
@@ -1070,12 +1073,11 @@
   // Score-distribution comparison: the first rollout (step 0) vs the most
   // recent one, to see how sample scores shifted over training.
   let sampledRollouts = $derived(rolloutSummaries.filter((row) => row.total > 0));
-  let scoreEndpoints = $derived(distributionEndpoints(sampledRollouts));
-  let advantageEndpoints = $derived(distributionEndpoints(advantageSteps));
-  let firstScoreId = $derived(scoreEndpoints[0]);
-  let lastScoreId = $derived(scoreEndpoints[1]);
-  let firstAdvantageId = $derived(advantageEndpoints[0]);
-  let lastAdvantageId = $derived(advantageEndpoints[1]);
+  // Both API lists are sorted by rollout_id; availability is independent.
+  let firstScoreId = $derived(sampledRollouts[0]?.rollout_id ?? null);
+  let lastScoreId = $derived(sampledRollouts.at(-1)?.rollout_id ?? null);
+  let firstAdvantageId = $derived(advantageSteps[0]?.rollout_id ?? null);
+  let lastAdvantageId = $derived(advantageSteps.at(-1)?.rollout_id ?? null);
   let scoreDist = $state(null);
 
   // Grouped-bar histogram of two value sets (first vs latest), sharing a common
