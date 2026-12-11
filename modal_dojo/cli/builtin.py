@@ -36,12 +36,25 @@ from .commands import _DojoCommand
     is_flag=True,
     help="Forget a saved --trajectory-viewer and redeploy the built-in viewer.",
 )
+@click.option(
+    "--rollout-source",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="Install a trusted Python file that reads externally stored rollouts.",
+)
+@click.option(
+    "--no-rollout-source",
+    is_flag=True,
+    help="Remove the saved external rollout source.",
+)
 def setup_command(
     proxy_auth: bool,
     no_proxy_auth: bool,
     password: bool | None,
     trajectory_viewer: Path | None,
     no_trajectory_viewer: bool,
+    rollout_source: Path | None,
+    no_rollout_source: bool,
 ) -> None:
     """Deploy the dashboard."""
     if proxy_auth and no_proxy_auth:
@@ -53,6 +66,11 @@ def setup_command(
             "--trajectory-viewer and --no-trajectory-viewer cannot be used together."
         )
 
+    if rollout_source is not None and no_rollout_source:
+        raise click.UsageError(
+            "--rollout-source and --no-rollout-source cannot be used together."
+        )
+
     from .setup import ProxyAuthMode, setup
 
     selected_auth = ProxyAuthMode.UNSPECIFIED
@@ -61,16 +79,16 @@ def setup_command(
     elif no_proxy_auth:
         selected_auth = ProxyAuthMode.DISABLE
 
+    options = {"proxy_auth": selected_auth, "password": password}
     if no_trajectory_viewer:
-        setup(proxy_auth=selected_auth, password=password, reset_trajectory_viewer=True)
-    elif trajectory_viewer is None:
-        setup(proxy_auth=selected_auth, password=password)
-    else:
-        setup(
-            proxy_auth=selected_auth,
-            password=password,
-            trajectory_viewer=trajectory_viewer,
-        )
+        options["reset_trajectory_viewer"] = True
+    elif trajectory_viewer is not None:
+        options["trajectory_viewer"] = trajectory_viewer
+    if no_rollout_source:
+        options["reset_rollout_source"] = True
+    elif rollout_source is not None:
+        options["rollout_source"] = rollout_source
+    setup(**options)
 
 
 @click.command("open", cls=_DojoCommand)

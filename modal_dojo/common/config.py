@@ -24,6 +24,8 @@ MODAL_CONFIG_PATH = Path(
 
 _dashboard_requires_proxy_auth = False
 _dashboard_trajectory_viewer: str | None = None
+_dashboard_rollout_source: str | None = None
+_dashboard_rollout_source_set = False
 DASHBOARD_PROXY_AUTH_PATH = "/api/proxy-auth"
 DASHBOARD_PASSWORD_AUTH_PATH = "/api/password-auth"
 DASHBOARD_LOGIN_LINK_PATH = "/api/login-link"
@@ -61,6 +63,34 @@ def get_dashboard_trajectory_viewer() -> str | None:
         if isinstance(path, str) and path.strip():
             return path.strip()
     return None
+
+
+def set_dashboard_rollout_source(path: str | None) -> None:
+    """Select an operator-owned Python source for the next dashboard build."""
+    global _dashboard_rollout_source, _dashboard_rollout_source_set
+    _dashboard_rollout_source = path
+    _dashboard_rollout_source_set = True
+
+
+def get_dashboard_rollout_source() -> str | None:
+    if _dashboard_rollout_source_set:
+        return _dashboard_rollout_source
+    dashboard = load_config().get("dashboard", {})
+    path = dashboard.get("rollout_source") if isinstance(dashboard, dict) else None
+    return path.strip() if isinstance(path, str) and path.strip() else None
+
+
+def save_dashboard_rollout_source(path: str | None) -> None:
+    config = load_config()
+    dashboard = config.get("dashboard")
+    if not isinstance(dashboard, dict):
+        dashboard = {}
+    config["dashboard"] = dashboard
+    if path:
+        dashboard["rollout_source"] = path
+    else:
+        dashboard.pop("rollout_source", None)
+    _write_config(_render(config).encode())
 
 
 def _read_config(path: Path, *, strict: bool = False) -> dict[str, Any]:

@@ -46,6 +46,11 @@ from starlette.requests import Request
 # must resolve from this module's globals.
 from modal_dojo import _dashboard_login as _login
 from modal_dojo.common.advantage_distribution import AdvantageDistribution
+from modal_dojo.common.dashboard_rollouts import (
+    ROLLOUT_SOURCE_ENV,
+    ROLLOUT_SOURCE_PATH,
+    load_rollout_source,
+)
 from modal_dojo.common.config import (
     DASHBOARD_LOGIN_LINK_PATH,
     DASHBOARD_PASSWORD_AUTH_PATH,
@@ -54,6 +59,7 @@ from modal_dojo.common.config import (
     DASHBOARD_VERSION_PATH,
     dashboard_requires_proxy_auth,
     get_dashboard_trajectory_viewer,
+    get_dashboard_rollout_source,
 )
 from modal_dojo.common.dashboard import (
     DASHBOARD_APP_NAME,
@@ -190,6 +196,12 @@ def _build_image() -> modal.Image:
             copy=True,
         )
 
+    rollout_source = get_dashboard_rollout_source()
+    if rollout_source:
+        base = base.add_local_file(
+            rollout_source, remote_path=ROLLOUT_SOURCE_PATH, copy=True
+        )
+
     return (
         base.run_commands("cd /app/frontend && npm install && npm run build")
         .add_local_python_source("modal_dojo", copy=True)
@@ -199,6 +211,7 @@ def _build_image() -> modal.Image:
                 if dashboard_requires_proxy_auth()
                 else "false",
                 DASHBOARD_VERSION_ENV_KEY: current_dashboard_version(),
+                ROLLOUT_SOURCE_ENV: ROLLOUT_SOURCE_PATH if rollout_source else "",
                 TIMING_DEBUG_ENV: os.environ.get(TIMING_DEBUG_ENV, ""),
                 DASHBOARD_PREVIEW_ENV_KEY: "true" if IS_PREVIEW else "",
             }
@@ -448,6 +461,7 @@ def cli_token() -> str:
 
 @app.function(
     min_containers=0 if IS_PREVIEW else 1,
+    memory=4096 if get_dashboard_rollout_source() else 128,
     secrets=_function_secrets(),
     volumes={DASHBOARD_COMPONENT_VOLUME_MOUNT: dashboard_component_volume},
 )
@@ -1497,6 +1511,8 @@ def fastapi_app():
             step_keys = metric_step_keys(entry.metrics)
         return JSONResponse({"series": series, "step_keys": step_keys, "stale": stale})
 
+    rollout_source = load_rollout_source(os.environ.get(ROLLOUT_SOURCE_ENV))
+
     # ── Training rollouts ────────────────────────────────────────────────
 
     @web.post("/api/training-rollouts")
@@ -1557,6 +1573,16 @@ def fastapi_app():
                 )
                 row.reward_stats = None
                 row.reward_source = key if row.mean is not None else None
+        if rollout_source is not None:
+            run = await _get_run_or_404(training_run_id)
+            try:
+                summaries = await rollout_source.enrich_summaries(
+                    run, summaries, entry.metrics.table
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=503, detail="External rollout summaries unavailable"
+                ) from exc
         return summaries
 
     @web.get("/api/runs/{training_run_id}/rollouts/{rollout_id}")
@@ -1566,11 +1592,32 @@ def fastapi_app():
             data = await run_in_threadpool(
                 vol_get, MetadataStore.TRAINING_ROLLOUTS, key
             )
-        except KeyError as exc:
+        except KeyError:
+            data = None
+
+        if rollout_source is not None and (not data or not data.get("samples")):
+            run = await _get_run_or_404(training_run_id)
+            try:
+                external = await rollout_source.get_rollout(run, rollout_id)
+                if external is not None:
+                    if (
+                        not isinstance(external, dict)
+                        or external.get("training_run_id") != training_run_id
+                        or external.get("rollout_id") != rollout_id
+                        or not isinstance(external.get("samples"), list)
+                    ):
+                        raise ValueError("External rollout does not match the request")
+                    data = external
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail="External rollout unavailable; retry shortly",
+                ) from exc
+        if data is None:
             raise HTTPException(
                 status_code=404,
                 detail=f"Rollout {rollout_id} for run {training_run_id!r} not found",
-            ) from exc
+            )
 
         if isinstance(data, dict):
             _apply_parsed(data.get("samples"))

@@ -36,7 +36,9 @@ class ProxyAuthMode(Enum):
 
 
 def _load_dashboard_for_deploy(
-    requires_proxy_auth: bool, trajectory_viewer: str | None = None
+    requires_proxy_auth: bool,
+    trajectory_viewer: str | None = None,
+    rollout_source: str | None = None,
 ):
     """Import the declarative dashboard with the selected ASGI proxy-auth mode."""
     import importlib
@@ -47,6 +49,7 @@ def _load_dashboard_for_deploy(
     module_name = "modal_dojo._dashboard"
     config.set_dashboard_requires_proxy_auth(requires_proxy_auth)
     config.set_dashboard_trajectory_viewer(trajectory_viewer)
+    config.set_dashboard_rollout_source(rollout_source)
     if module_name in sys.modules:
         return importlib.reload(sys.modules[module_name])
     return importlib.import_module(module_name)
@@ -59,6 +62,8 @@ def setup(
     reset_trajectory_viewer: bool = False,
     password: bool | None = None,
     always_restart: bool = False,
+    rollout_source: str | Path | None = None,
+    reset_rollout_source: bool = False,
 ) -> str:
     """Deploy the modal-dojo dashboard, persist its URL, and return it.
 
@@ -75,6 +80,8 @@ def setup(
     from modal_dojo.common.config import (
         CONFIG_PATH,
         get_dashboard_trajectory_viewer,
+        get_dashboard_rollout_source,
+        save_dashboard_rollout_source,
         require_migrated_config,
         get_dashboard_url,
         get_dashboard_proxy_auth,
@@ -132,6 +139,21 @@ def setup(
     else:
         trajectory_viewer_path = get_dashboard_trajectory_viewer()
 
+    if rollout_source is not None and reset_rollout_source:
+        raise ValueError(
+            "rollout_source and reset_rollout_source are mutually exclusive"
+        )
+    if reset_rollout_source:
+        source_path = None
+    elif rollout_source is not None:
+        source_path = str(Path(rollout_source).expanduser().resolve())
+    else:
+        source_path = get_dashboard_rollout_source()
+    if source_path:
+        from modal_dojo.common.dashboard_rollouts import load_rollout_source
+
+        load_rollout_source(source_path)  # Fail before replacing the live dashboard.
+
     if require_proxy_auth:
         print("Deploying dashboard with proxy authentication enabled.")
 
@@ -149,7 +171,9 @@ def setup(
     if password_changed is not None:
         always_restart = True
     dashboard = _load_dashboard_for_deploy(
-        require_proxy_auth, trajectory_viewer=trajectory_viewer_path
+        require_proxy_auth,
+        trajectory_viewer=trajectory_viewer_path,
+        rollout_source=source_path,
     )
 
     if require_proxy_auth and not ensure_proxy_auth(interactive=interactive):
@@ -166,6 +190,7 @@ def setup(
         raise ValueError(
             "Dashboard deployment returned no URL; previous saved URL retained."
         )
+    save_dashboard_rollout_source(source_path)
     save_dashboard_url(web_url, proxy_auth=require_proxy_auth)
     print(f"\nDashboard deployed: {web_url}")
     print(f"Saved dashboard URL to {CONFIG_PATH}")
