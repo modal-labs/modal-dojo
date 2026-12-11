@@ -561,7 +561,19 @@ def prepare_launch_config(
 
     escape_hatch = getattr(cfg, "_ESCAPE_HATCH_FIELD", None)
     for field in yaml_config_fields:
-        if isinstance(val := getattr(cfg, field, None), dict):
+        val = getattr(cfg, field, None)
+        if field == escape_hatch:
+            # Keep caller settings separate from derived runtime-only values so
+            # later overrides and repeated materialization can derive them anew.
+            original = (
+                val
+                if isinstance(val, dict)
+                else getattr(cfg, "_materialized_config", {})
+            )
+            derived = cfg._escape_hatch_values()
+            if derived or isinstance(val, dict) or hasattr(cfg, "_materialized_config"):
+                val = derived
+        if isinstance(val, dict):
             path = os.path.join(tmpdir, f"{field}.yaml")
             with open(path, "w") as f:
                 yaml.dump(val, f)
@@ -572,7 +584,7 @@ def prepare_launch_config(
             # (see BaseTrainRecipe._escape_hatch_keys).
             if field == escape_hatch:
                 object.__setattr__(cfg, "_materialized_config_keys", tuple(val))
-                object.__setattr__(cfg, "_materialized_config", dict(val))
+                object.__setattr__(cfg, "_materialized_config", dict(original))
             object.__setattr__(cfg, field, path)
 
 

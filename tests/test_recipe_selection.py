@@ -296,6 +296,159 @@ def test_miles_qwen35_sft_raises() -> None:
         recipe.cli_args(dataset=_dataset())
 
 
+@pytest.mark.parametrize("loss_type", ["policy_loss", "sft_loss"])
+@pytest.mark.parametrize("native_override", [False, True])
+def test_miles_preserves_custom_rollout_after_materialization(
+    tmp_path, loss_type, native_override
+) -> None:
+    path = "harness.sft_rollout.generate_rollout"
+    recipe = MilesRecipe(
+        loss_type=loss_type,
+        rollout_function="harness.other.generate_rollout" if native_override else path,
+        extra_config={"rollout_function_path": path} if native_override else None,
+    )
+    for materialized in (False, True):
+        if materialized:
+            prepare_launch_config(
+                recipe, None, str(tmp_path), yaml_config_fields=("extra_config",)
+            )
+        args = recipe.cli_args()
+        if native_override:
+            assert "--rollout-function-path" not in args
+            assert recipe._escape_hatch_values()["rollout_function_path"] == path
+        else:
+            assert args[args.index("--rollout-function-path") + 1] == path
+
+
+def test_miles_qwen35_sft_allows_harness_token_replay() -> None:
+    recipe = Qwen3_5_4B_Miles_Recipe(
+        loss_type="sft_loss", rollout_function="harness.sft_rollout.generate_rollout"
+    )
+    assert recipe._fields()["rollout_function_path"] == recipe.rollout_function
+
+
+@pytest.mark.parametrize("empty_path", [None, ""])
+def test_empty_native_rollout_override_keeps_sft_default(tmp_path, empty_path):
+    import yaml
+
+    recipe = MilesRecipe(
+        loss_type="sft_loss", extra_config={"rollout_function_path": empty_path}
+    )
+    prepare_launch_config(
+        recipe, None, str(tmp_path), yaml_config_fields=("extra_config",)
+    )
+    assert (
+        recipe._fields()["rollout_function_path"]
+        == "miles.rollout.sft_rollout.generate_rollout"
+    )
+    with open(recipe.extra_config) as stream:
+        assert "rollout_function_path" not in yaml.safe_load(stream)
+
+
+@pytest.mark.parametrize("inline_override", [False, True])
+def test_miles_pretokenized_mode_survives_materialization(tmp_path, inline_override):
+    import yaml
+
+    kwargs = (
+        {"extra_config": {"loss_mask_type": "pretokenized"}}
+        if inline_override
+        else {"loss_mask_type": "pretokenized"}
+    )
+    recipe = Qwen3_5_4B_Miles_Recipe(loss_type="sft_loss", **kwargs)
+    for materialized in (False, True):
+        if materialized:
+            prepare_launch_config(
+                recipe, None, str(tmp_path), yaml_config_fields=("extra_config",)
+            )
+            with open(recipe.extra_config) as stream:
+                assert "loss_mask_type" not in yaml.safe_load(stream)
+        args = recipe.cli_args()
+        assert "--loss-mask-type" not in args
+        assert "--apply-chat-template" not in args
+        assert (
+            args[args.index("--rollout-function-path") + 1]
+            == "modal_dojo.frameworks.miles.sft_rollout.generate_rollout"
+        )
+        assert recipe._pretokenized_sft
+        assert "modal_dojo_sft_pretokenized" not in recipe._escape_hatch_values()
+
+
+def test_miles_can_override_materialized_pretokenized_mode(tmp_path):
+    from modal_dojo.common.launcher_utils import set_escape_hatch_value
+
+    recipe = MilesRecipe(
+        loss_type="sft_loss", extra_config={"loss_mask_type": "pretokenized"}
+    )
+    prepare_launch_config(
+        recipe, None, str(tmp_path), yaml_config_fields=("extra_config",)
+    )
+    set_escape_hatch_value(recipe, "loss_mask_type", "qwen3")
+    assert not recipe._pretokenized_sft
+    assert (
+        recipe._fields()["rollout_function_path"]
+        == "miles.rollout.sft_rollout.generate_rollout"
+    )
+    assert recipe._fields()["loss_mask_type"] == "qwen3"
+
+
+def test_miles_repeated_materialization_rederives_sft_settings(tmp_path):
+    import yaml
+
+    recipe = MilesRecipe(loss_type="sft_loss", loss_mask_type="pretokenized")
+    prepare_launch_config(
+        recipe, None, str(tmp_path), yaml_config_fields=("extra_config",)
+    )
+    recipe.loss_type = "policy_loss"
+    recipe.loss_mask_type = "qwen"
+    recipe.rollout_shuffle = True
+    prepare_launch_config(
+        recipe, None, str(tmp_path), yaml_config_fields=("extra_config",)
+    )
+    with open(recipe.extra_config) as stream:
+        assert not yaml.safe_load(stream)
+    assert not recipe._pretokenized_sft
+
+
+@pytest.mark.parametrize("inline_config", [False, True])
+def test_miles_sft_materializes_trainer_only_settings(tmp_path, inline_config) -> None:
+    import yaml
+
+    original = {"use_rollout_logprobs": True, "use_tis": True, "sentinel": "keep"}
+    recipe = MilesRecipe(
+        loss_type="sft_loss",
+        lora_rank=32,
+        rollout_shuffle=False,
+        extra_config=dict(original) if inline_config else None,
+    )
+    expected = {
+        "use_rollout_logprobs": False,
+        "get_mismatch_metrics": False,
+        "rewards_normalization": False,
+        "use_rollout_routing_replay": False,
+        "use_tis": False,
+        "lora_train_only": True,
+        "rollout_shuffle": False,
+    }
+    config = recipe._fields()["custom_config_path"]
+    assert {key: config[key] for key in expected} == expected
+    assert recipe.extra_config == (original if inline_config else None)
+    # Inspecting SFT must not persist its derived settings into a reusable preset.
+    recipe.loss_type = "policy_loss"
+    assert recipe._escape_hatch_values() == (original if inline_config else {})
+    recipe.loss_type = "sft_loss"
+    prepare_launch_config(
+        recipe, None, str(tmp_path), yaml_config_fields=("extra_config",)
+    )
+    with open(recipe.extra_config) as stream:
+        config = yaml.safe_load(stream)
+    assert {key: config[key] for key in expected} == expected
+    if inline_config:
+        assert config["sentinel"] == "keep"
+    args = recipe.cli_args()
+    assert args[args.index("--custom-config-path") + 1] == recipe.extra_config
+    assert "--use-tis" not in args and "--use-rollout-routing-replay" not in args
+
+
 def test_sft_extra_config_batch_keeps_rollout_in_sync() -> None:
     recipe = SlimeRecipe(
         loss_type="sft_loss",

@@ -288,6 +288,12 @@ class MilesRecipe(BaseTrainRecipe):
             ``qwen3``, and ``distill_qwen`` (upstream default ``qwen``).
             Emitted only under ``sft_loss`` when not the default. Miles has
             no ``qwen3_5`` mask; presets that need it raise under SFT.
+            Use ``pretokenized`` to replay every row's ``metadata.input_ids``
+            and equally long binary ``metadata.loss_mask`` without a tokenizer.
+            The first mask entry must be 0 and at least one must be 1.
+            This also works for models without native Miles loss masks.
+            For example, a row can be ``{"metadata": {"input_ids": [5, 6, 7],
+            "loss_mask": [0, 1, 1]}}``; no prompt or label text is needed.
         num_epoch:
             Passes over the dataset. Replaces ``num_rollout`` when set.
         use_tis:
@@ -613,7 +619,7 @@ class MilesRecipe(BaseTrainRecipe):
     entropy_coef: float = 0.0
     calculate_per_token_loss: bool = False
     loss_type: Literal["policy_loss", "sft_loss"] = "policy_loss"
-    loss_mask_type: Literal["qwen", "qwen3", "distill_qwen"] = "qwen"
+    loss_mask_type: Literal["qwen", "qwen3", "distill_qwen", "pretokenized"] = "qwen"
     use_tis: bool = False
 
     # ── Dynamic sampling (DAPO) ────────────────────────────────────────────
@@ -777,6 +783,35 @@ class MilesRecipe(BaseTrainRecipe):
             object.__setattr__(self, "extra_config", cfg)
         return self
 
+    @property
+    def _pretokenized_sft(self) -> bool:
+        mode = super()._escape_hatch_values().get("loss_mask_type", self.loss_mask_type)
+        return self.loss_type == "sft_loss" and mode == "pretokenized"
+
+    def _escape_hatch_values(self) -> dict[str, Any]:
+        """Derive trainer-only SFT settings without changing the RL preset."""
+        cfg = dict(super()._escape_hatch_values())
+        if not cfg.get("rollout_function_path"):
+            cfg.pop("rollout_function_path", None)
+        if self.loss_type == "sft_loss":
+            if self._pretokenized_sft:
+                # Miles only accepts its native mask names. The replay callback
+                # uses the supplied mask instead, so omit this YAML override.
+                cfg.pop("loss_mask_type", None)
+            # Static replay has no sampled logprobs, rewards, or routed experts.
+            cfg.update(
+                use_rollout_logprobs=False,
+                get_mismatch_metrics=False,
+                rewards_normalization=False,
+                use_rollout_routing_replay=False,
+                use_tis=False,
+            )
+            if cfg.get("lora_rank", self.lora_rank):
+                cfg["lora_train_only"] = True
+            # False emits no CLI flag, but Miles defaults to shuffling.
+            cfg.setdefault("rollout_shuffle", self.rollout_shuffle)
+        return cfg
+
     @model_validator(mode="after")
     def _validate_gpu_allocation(self) -> "MilesRecipe":
         validate_multi_node_gpu_count(resolve_gpu_allocation(self), self.gpu_type)
@@ -788,7 +823,7 @@ class MilesRecipe(BaseTrainRecipe):
     @model_validator(mode="after")
     def _validate_context_budget(self) -> "MilesRecipe":
         """Check explicit context budgets using effective CLI values."""
-        overrides = self._escape_hatch_values()
+        overrides = super()._escape_hatch_values()
         # Existing workload adapters still use the old cap. Recipes declaring
         # the newer flag must also remove that unsupported key from their YAML.
         if hasattr(self, "max_seq_len") and "rollout_max_context_len" in overrides:
@@ -997,7 +1032,17 @@ class MilesRecipe(BaseTrainRecipe):
                     eval_dataset_path=eval_dataset_path,
                 )
             )
-        if self.loss_type == "sft_loss" and not self.sft_supported:
+        overrides = self._escape_hatch_values()
+        pretokenized = self._pretokenized_sft
+        custom_rollout = overrides.get("rollout_function_path") or overrides.get(
+            "rollout_function", fields.get("rollout_function")
+        )
+        if (
+            self.loss_type == "sft_loss"
+            and not self.sft_supported
+            and not custom_rollout
+            and not pretokenized
+        ):
             raise DojoConfigError(
                 f"{type(self).__name__} requires loss_mask_type='qwen3_5' for "
                 "SFT, but Miles only supports qwen/qwen3/distill_qwen. Use a "
@@ -1005,12 +1050,21 @@ class MilesRecipe(BaseTrainRecipe):
             )
         _apply_loss_type_fields(
             fields,
-            self._escape_hatch_values(),
-            sft_rollout_function="miles.rollout.sft_rollout.generate_rollout",
+            overrides,
+            sft_rollout_function=(
+                self._path_or_callable_path(custom_rollout)
+                or (
+                    "modal_dojo.frameworks.miles.sft_rollout.generate_rollout"
+                    if pretokenized
+                    else "miles.rollout.sft_rollout.generate_rollout"
+                )
+            ),
         )
         if self.metrics is not None:
             fields.update(self._metrics_to_fields(self.metrics))
         out = self._emit_fields(fields)
+        if pretokenized:
+            out.pop("loss_mask_type", None)
         overrides = self._escape_hatch_values()
         if self._uses_sglang_1_image():
             if "rollout_max_context_len" in out and "max_seq_len" not in overrides:
@@ -1033,6 +1087,10 @@ class MilesRecipe(BaseTrainRecipe):
         for src, dst in _HOOK_PATH_FLAGS.items():
             if src in _HOOK_WRAPPER_PATHS:
                 out[dst] = _HOOK_WRAPPER_PATHS[src]
+                continue
+            if src == "rollout_function" and dst in overrides:
+                # Preserve a harness's native YAML override without emitting a
+                # competing CLI flag, which Miles reads first.
                 continue
             if path := self._path_or_callable_path(fields.get(src)):
                 out[dst] = path
