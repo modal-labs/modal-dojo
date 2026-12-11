@@ -641,8 +641,10 @@ def build_slime_app(
             volume_prefix=volume_prefix,
             data_volume_name=slime.data_volume_name,
             mount_metadata=True,
+            kernel_cache=slime.kernel_cache,
         )
     )
+    environment = shared.training_environment(slime)
     hf_cache_volume = all_volumes[str(HF_CACHE_PATH)]
     data_volume = all_volumes[str(DATA_PATH)]
     checkpoints_volume = all_volumes[checkpoints_mount_path]
@@ -863,7 +865,7 @@ def build_slime_app(
                 f"--hf-checkpoint {shlex.quote(hf_path)} --save {shlex.quote(save_path)}"
             )
 
-        env = {**os.environ, **slime.environment}
+        env = {**os.environ, **environment}
         env.pop("NCCL_NVLS_ENABLE", None)
         if any(arg.startswith("--pipeline-model-parallel-size ") for arg in extra_args):
             env["SKIP_PP_AUTOINFLATE"] = "1"
@@ -1043,13 +1045,13 @@ def build_slime_app(
 
             runtime_env = {
                 "env_vars": {
-                    **slime.environment,
+                    **environment,
                     "no_proxy": ",".join(
                         value
                         for value in (
                             "127.0.0.1",
                             cluster.head_addr,
-                            slime.environment.get("no_proxy", ""),
+                            environment.get("no_proxy", ""),
                         )
                         if value
                     ),
