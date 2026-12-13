@@ -340,8 +340,6 @@ def monitor(model: str = "", num_steps: int = 1) -> dict:
 @app.function(
     image=probe_image,
     timeout=LAUNCH_TIMEOUT_S,
-    # Weekly schedule disabled; run manually with `modal run` when needed.
-    # schedule=modal.Cron("17 0 * * 0"),
     secrets=[slack_secret],
 )
 def launch_weekly(model: str = "", num_steps: int = 1) -> list[dict]:
