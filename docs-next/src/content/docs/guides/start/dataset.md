@@ -78,7 +78,7 @@ from modal_dojo import HarborTasks
 dataset = HarborTasks(harness="pi", path="/path/to/tasks")
 ```
 
-`harness` is the agent harness that solves each task. It can be any agent Harbor supports, such as `"pi"` or `"terminus-2"`. `harness_kwargs` passes options to its constructor. `path` is a local directory whose subdirectories are tasks. Use `split` to choose which of them a dataset includes, for example to keep training and evaluation tasks apart while both use the same harness:
+`harness` is the agent harness that solves each task. It can be any [agent Harbor supports](https://docs.harborframework.com/agents/pre-integrated-agents), such as `"pi"` or `"terminus-2"`. `harness_kwargs` passes options to its constructor. `path` is a local directory whose subdirectories are tasks. Use `split` to choose which of them a dataset includes, for example to keep training and evaluation tasks apart while both use the same harness:
 
 ```python
 harbor_tasks = HarborTasks(harness="pi", path="tasks")

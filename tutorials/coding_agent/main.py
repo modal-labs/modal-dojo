@@ -33,7 +33,7 @@ def length_penalty(args, samples):
     return raw, _normalize_rewards_by_rollout(args, samples, shaped, None)
 
 
-# Declare the Harbor tasks and the agent harness that solves them once. The harness can be any agent Harbor supports, such as `"terminus-2"` or `"pi"`. For this example, we use `"terminus-2"` with summarization turned off.
+# Declare the Harbor tasks and the agent harness that solves them once. The harness can be any [agent Harbor supports](https://docs.harborframework.com/agents/pre-integrated-agents), such as `"terminus-2"` or `"pi"`. For this example, we use `"terminus-2"` with summarization turned off.
 
 harbor_tasks = HarborTasks(
     harness="terminus-2",
