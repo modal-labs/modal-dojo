@@ -34,6 +34,7 @@ from .qwen3_8_27b import Qwen3_8_27B
 from .qwen3_8b import Qwen3_8B
 from .qwen3_asr_1_7b import Qwen3_ASR_1_7B
 from .qwen3_vl_8b import Qwen3_VL_8B
+from .qwen4_35b import Qwen4_35B
 
 
 @dataclass(frozen=True)
@@ -129,6 +130,9 @@ VALIDATION_CONFIGS: set[_ValidationConfig] = {
     ),
     _ValidationConfig(
         "Qwen3.8-27B-Miles-LoRA", Qwen3_8_27B, Framework.MILES, timeout_s=2 * 60 * 60
+    ),
+    _ValidationConfig(
+        "Qwen4-35B-A3B-Miles-LoRA", Qwen4_35B, Framework.MILES, timeout_s=3 * 60 * 60
     ),
     _ValidationConfig(
         "Moonlight-16B-A3B-Instruct",
