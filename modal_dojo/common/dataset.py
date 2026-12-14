@@ -11,6 +11,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from enum import Enum
 from typing import Any, Literal
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -295,25 +296,14 @@ class HuggingFaceDataset(DatasetConfig):
             ds.to_json(path, orient="records", lines=True)
 
 
-class HarborAgent:
-    """A Harbor agent harness that solves each Harbor task in its own Modal Sandbox.
-
-    Attributes:
-        name: Harbor agent name, such as ``"pi"`` or ``"terminus-2"``.
-        kwargs: Options passed to the Harbor agent's constructor, such as version, or
-            ``enable_summarize=False`` for ``"terminus-2"``. Must be JSON-serializable.
-    """
-
-    def __init__(self, name: str, **kwargs: Any) -> None:
-        self.name = name
-        self.kwargs = kwargs
-
-
 class HarborTasks(DatasetConfig):
-    """Harbor tasks, each solved by an agent in its own Modal Sandbox.
+    """Harbor tasks, each solved by an agent harness in its own Modal Sandbox.
 
     Attributes:
-        agent: Agent that solves each task.
+        harness: Harbor agent harness name, such as ``"pi"`` or ``"terminus-2"``.
+        harness_kwargs: Options passed to the harness constructor, such as
+            version, or ``enable_summarize=False`` for ``"terminus-2"``. Must be
+            JSON-serializable.
         path: Directory whose subdirectories are Harbor tasks. Without
             ``modal_volume`` it is a local directory, shipped with the image. With
             ``modal_volume`` it is a directory inside that Modal Volume.
@@ -327,17 +317,25 @@ class HarborTasks(DatasetConfig):
     def __init__(
         self,
         *,
-        agent: HarborAgent,
+        harness: str,
+        harness_kwargs: dict[str, Any] | None = None,
         path: str = "",
         task_glob: str = "*",
         modal_volume: str | None = None,
     ) -> None:
         if not path and modal_volume is None:
             raise DojoConfigError("HarborTasks needs a local path or a modal_volume")
-        self.agent = agent
+        self.harness = harness
+        self.harness_kwargs = harness_kwargs or {}
         self.path = path
         self.task_glob = task_glob
         self.modal_volume = modal_volume
+
+    def split(self, task_glob: str) -> HarborTasks:
+        """The same tasks and harness, limited to directories matching ``task_glob``."""
+        tasks = copy.copy(self)
+        tasks.task_glob = task_glob
+        return tasks
 
     def input_key(self) -> str:
         return "messages"
@@ -364,8 +362,8 @@ class HarborTasks(DatasetConfig):
             self.input_key(): [{"role": "user", "content": ""}],
             "metadata": {
                 "harbor_task_path": task_dir.as_posix(),
-                "harbor_agent": self.agent.name,
-                "harbor_agent_kwargs": self.agent.kwargs,
+                "harbor_agent": self.harness,
+                "harbor_agent_kwargs": self.harness_kwargs,
             },
         }
 

@@ -18,6 +18,7 @@ from modal_dojo.common import (
 )
 from modal_dojo.common.checkpoint import Checkpoint
 from modal_dojo.common.dataset import DatasetConfig, HarborTasks, _SftDataset
+from modal_dojo.common.errors import DojoConfigError
 from modal_dojo.common.run_image import remember_run_image
 from modal_dojo.common.framework import (
     Framework,
@@ -396,6 +397,11 @@ def build_miles_app(
     _caller_module, caller_script = resolve_caller_context()
 
     uses_harbor = isinstance(dataset, HarborTasks)
+    if uses_harbor and (miles.custom_generate_function or miles.custom_rm_function):
+        raise DojoConfigError(
+            "HarborTasks provides the rollout and reward, so the recipe can't set "
+            "custom_generate_function or custom_rm_function"
+        )
     image = _build_miles_base_image(miles, caller_script, uses_harbor=uses_harbor)
     image, harbor_volumes, (dataset, eval_dataset) = _ship_harbor_tasks(
         image, dataset, eval_dataset

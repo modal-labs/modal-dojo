@@ -109,8 +109,6 @@ export default defineConfig({
     '/reference/core/modelarchitecture': '/reference/modelarchitecture',
     '/reference/core/datasetconfig': '/reference/datasetconfig',
     '/reference/core/huggingfacedataset': '/reference/huggingfacedataset',
-    '/reference/core/harbordataset': '/reference/harbortasks',
-    '/reference/harbordataset': '/reference/harbortasks',
     '/reference/core/trainresult': '/reference/trainingrun',
     '/reference/trainresult': '/reference/trainingrun',
     '/reference/core/metricconfig': '/reference/metricconfig',

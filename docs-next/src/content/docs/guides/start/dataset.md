@@ -73,19 +73,20 @@ modal secret create huggingface-secret HF_TOKEN=hf_...
 [`HarborTasks`](https://dojo.modal.dev/reference/harbortasks) trains an agent harness on [Harbor](https://docs.harborframework.com/) tasks. Each task is a directory with an `instruction.md`, the environment the agent works in, and tests that score its work. During a rollout, the agent solves the task in its own Modal Sandbox, every model call it makes is recorded for training, and the task's tests provide the reward.
 
 ```python
-from modal_dojo import HarborAgent, HarborTasks
+from modal_dojo import HarborTasks
 
-dataset = HarborTasks(agent=HarborAgent("pi"), path="/path/to/tasks")
+dataset = HarborTasks(harness="pi", path="/path/to/tasks")
 ```
 
-`path` is a local directory whose subdirectories are tasks. Use `task_glob` to choose which of them a dataset includes, for example to keep training and evaluation tasks apart:
+`harness` is the agent harness that solves each task. It can be any agent Harbor supports, such as `"pi"` or `"terminus-2"`. `harness_kwargs` passes options to its constructor. `path` is a local directory whose subdirectories are tasks. Use `split` to choose which of them a dataset includes, for example to keep training and evaluation tasks apart while both use the same harness:
 
 ```python
-train_dataset = HarborTasks(agent=HarborAgent("pi"), path="tasks", task_glob="train-*")
-eval_dataset = HarborTasks(agent=HarborAgent("pi"), path="tasks", task_glob="eval-*")
+harbor_tasks = HarborTasks(harness="pi", path="tasks")
+train_dataset = harbor_tasks.split("train-*")
+eval_dataset = harbor_tasks.split("eval-*")
 ```
 
-`HarborTasks` works with Miles recipes. If one of `dataset` and `eval_dataset` is a `HarborTasks`, the other must be one too.
+`HarborTasks` works with Miles recipes. If one of `dataset` and `eval_dataset` is a `HarborTasks`, the other must be one too. Harbor provides the rollout and reward, so the recipe can't set `custom_generate_function` or `custom_rm_function`.
 
 ## Creating a custom dataset
 

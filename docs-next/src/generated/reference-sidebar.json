@@ -41,10 +41,6 @@
       "link": "/reference/gpuallocationerror"
     },
     {
-      "label": "HarborAgent",
-      "link": "/reference/harboragent"
-    },
-    {
       "label": "HarborTasks",
       "link": "/reference/harbortasks"
     },

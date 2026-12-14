@@ -160,11 +160,12 @@ Finally, some fields and methods have been replaced or renamed:
 
 [`HarborTasks`](https://dojo.modal.dev/reference/harbortasks) trains an agent harness on Harbor tasks with Miles recipes. It runs the agent on each task in its own Modal Sandbox and uses the task's tests as the reward.
 
-Like other datasets in the new API, each `HarborTasks` instance holds one split. Define one instance for training and one for evaluation, passing in the `agent` that solves each task, the local task directory `path`, and a `task_glob` that selects that dataset's tasks:
+Like other datasets in the new API, each `HarborTasks` instance holds one split. Define the `harness` that solves each task and the local task directory `path` once, then call `split` with a glob that selects each dataset's tasks:
 
 ```python
-train_dataset = HarborTasks(agent=HarborAgent("pi"), path="/path/to/tasks", task_glob="train-*")
-eval_dataset = HarborTasks(agent=HarborAgent("pi"), path="/path/to/tasks", task_glob="eval-*")
+harbor_tasks = HarborTasks(harness="pi", path="/path/to/tasks")
+train_dataset = harbor_tasks.split("train-*")
+eval_dataset = harbor_tasks.split("eval-*")
 ```
 
 To sample each task more than once, set the recipe's `n_samples_per_prompt` and `n_samples_per_eval_prompt`.

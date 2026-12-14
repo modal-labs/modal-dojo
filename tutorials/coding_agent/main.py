@@ -2,12 +2,11 @@
 # order: 2
 # ---
 #
-# # Training a coding agent on competitive programming with Harbor
+# # Training a multi-turn coding agent on competitive programming with Harbor
 
 # Start by importing the necessary packages.
 
 from modal_dojo import (
-    HarborAgent,
     HarborTasks,
     Qwen3_5_4B,
     Qwen3_5_4B_Miles_Recipe,
@@ -34,16 +33,21 @@ def length_penalty(args, samples):
     return raw, _normalize_rewards_by_rollout(args, samples, shaped, None)
 
 
-# We can define the agent harness we want to train on. For this example, we turn off summarization.
+# Declare the Harbor tasks and the agent harness that solves them once. The harness can be any agent Harbor supports, such as `"terminus-2"` or `"pi"`. For this example, we use `"terminus-2"` with summarization turned off.
 
-agent = HarborAgent("terminus-2", enable_summarize=False, record_terminal_session=False)
+harbor_tasks = HarborTasks(
+    harness="terminus-2",
+    harness_kwargs={"enable_summarize": False, "record_terminal_session": False},
+    modal_volume=tasks.TASKS_VOLUME,
+    path="code-contests",
+)
 
-# Then, define the TrainConfig and drop the train and eval dataset in your config
+# Then, define the TrainConfig and split the tasks into the train and eval datasets, so both use the same harness
 
 config = TrainConfig(
     model=Qwen3_5_4B(),
-    dataset=HarborTasks(agent=agent, modal_volume=tasks.TASKS_VOLUME, path="code-contests", task_glob="train-*"),
-    eval_dataset=HarborTasks(agent=agent, modal_volume=tasks.TASKS_VOLUME, path="code-contests", task_glob="eval-*"),
+    dataset=harbor_tasks.split("train-*"),
+    eval_dataset=harbor_tasks.split("eval-*"),
     recipe=Qwen3_5_4B_Miles_Recipe(
         name="pi-harbor-code-contests",
         # a Miles build with the session server
