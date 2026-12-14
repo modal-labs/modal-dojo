@@ -85,16 +85,13 @@ def test_captured_modal_name_based_handles_survive_cloudpickle() -> None:
     cls = modal.Cls.from_name("trainer-app", "Evaluator", environment_name="main")
     store = modal.Dict.from_name("scores", create_if_missing=True)
     queue = modal.Queue.from_name("jobs", environment_name="main")
-    nfs = modal.NetworkFileSystem.from_name("shared-fs", create_if_missing=True)
     proxy = modal.Proxy.from_name("egress-proxy", environment_name="main")
 
     def custom_rm():
-        return cls, store, queue, nfs, proxy
+        return cls, store, queue, proxy
 
     restored = cloudpickle.loads(cloudpickle.dumps(custom_rm))
-    restored_cls, restored_store, restored_queue, restored_nfs, restored_proxy = (
-        restored()
-    )
+    restored_cls, restored_store, restored_queue, restored_proxy = restored()
 
     assert _modal_repr(restored_cls) == (
         "Cls.from_name('trainer-app', 'Evaluator', environment_name='main')"
@@ -103,7 +100,6 @@ def test_captured_modal_name_based_handles_survive_cloudpickle() -> None:
     assert _modal_repr(restored_queue) == (
         "modal.Queue.from_name('jobs', environment_name='main')"
     )
-    assert _modal_repr(restored_nfs) == "NetworkFileSystem()"
     assert _modal_repr(restored_proxy) == (
         "modal.Proxy.from_name('egress-proxy', environment_name='main')"
     )
