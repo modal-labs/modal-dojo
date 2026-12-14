@@ -292,6 +292,10 @@ class MilesRecipe(BaseTrainRecipe):
             Passes over the dataset. Replaces ``num_rollout`` when set.
         use_tis:
             Correct rollout and trainer mismatch with truncated importance sampling.
+        skip_actor_forward_only:
+            Reuse the training forward's log-probs instead of a separate
+            forward-only pass. Needs one optimizer step per rollout and no
+            ``custom_megatron_before_log_prob_hook``.
 
         over_sampling_batch_size:
             Extra DAPO prompts sampled to replace filtered groups.
@@ -615,6 +619,7 @@ class MilesRecipe(BaseTrainRecipe):
     loss_type: Literal["policy_loss", "sft_loss"] = "policy_loss"
     loss_mask_type: Literal["qwen", "qwen3", "distill_qwen"] = "qwen"
     use_tis: bool = False
+    skip_actor_forward_only: bool = False
 
     # ── Dynamic sampling (DAPO) ────────────────────────────────────────────
     over_sampling_batch_size: int | None = None
@@ -775,6 +780,16 @@ class MilesRecipe(BaseTrainRecipe):
                 cfg[config_key] = self._callable_path(value)
         if cfg != (self.extra_config or {}):
             object.__setattr__(self, "extra_config", cfg)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_skip_actor_forward_only(self) -> "MilesRecipe":
+        hook = _HOOK_PATH_CONFIG_KEYS["custom_megatron_before_log_prob_hook"]
+        if self.skip_actor_forward_only and (self.extra_config or {}).get(hook):
+            raise DojoConfigError(
+                "skip_actor_forward_only cannot be combined with "
+                "custom_megatron_before_log_prob_hook"
+            )
         return self
 
     @model_validator(mode="after")
@@ -1031,6 +1046,11 @@ class MilesRecipe(BaseTrainRecipe):
                     raise DojoConfigError("Conflicting SGLang attention DP sizes")
                 out["sglang_attn_dp_size"] = width or legacy_width or 1
         for src, dst in _HOOK_PATH_FLAGS.items():
+            if (
+                src == "custom_megatron_before_log_prob_hook"
+                and self.skip_actor_forward_only
+            ):
+                continue
             if src in _HOOK_WRAPPER_PATHS:
                 out[dst] = _HOOK_WRAPPER_PATHS[src]
                 continue
@@ -1082,6 +1102,9 @@ class MilesRecipe(BaseTrainRecipe):
         from modal_dojo.train_recipes.miles_recipe.qwen3_8_27b import (
             Qwen3_8_27B_Miles_LoRA_Recipe,
         )
+        from modal_dojo.train_recipes.miles_recipe.qwen4_35b import (
+            Qwen4_35B_Miles_LoRA_Recipe,
+        )
 
         from modal_dojo.common.models.beam import Beam_1_0_501B_A23B_LoRA
         from modal_dojo.train_recipes.miles_recipe.beam_256k import (
@@ -1098,6 +1121,8 @@ class MilesRecipe(BaseTrainRecipe):
             return Qwen3_5_4B_Miles_Recipe()
         if model_config.model_name == "Qwen/Qwen3.8-27B":
             return Qwen3_8_27B_Miles_LoRA_Recipe()
+        if model_config.model_name == "Qwen/Qwen4-35B-A3B":
+            return Qwen4_35B_Miles_LoRA_Recipe()
         if model_config.model_name == "moonshotai/Moonlight-16B-A3B-Instruct":
             return Moonlight_16B_A3B_Recipe()
         if model_config.model_name == "deepseek-ai/DeepSeek-V4.1-Flash-1017":
