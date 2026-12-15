@@ -16,10 +16,10 @@ def qwen3_6_35b_a3b_fft_64k(
 ) -> SpindleRecipe:
     """Full-parameter RL on a 64K Qwen3.6-35B-A3B Spindle backend.
 
-    Defaults match Dojo's ``Qwen3_6_35B_Recipe``: 32 prompts x 8 samples per
-    step, 4096 response tokens, learning rate 1e-6 and PPO clipping at
-    0.8 / 1.28. ``config`` overrides any tinker-cookbook ``rl_train.Config``
-    field.
+    Uses the batch, response length, learning rate and clipping of Dojo's
+    ``Qwen3_6_35B_Recipe``: 32 prompts x 8 samples per step, 4096 response
+    tokens, learning rate 1e-6 and PPO clipping at 0.8 / 1.28. ``config``
+    overrides any tinker-cookbook ``rl_train.Config`` field.
     """
     # tinker-cookbook comes with modal-dojo[spindle], which this package doesn't require.
     from tinker_cookbook.rl.train import Config
@@ -36,7 +36,6 @@ def qwen3_6_35b_a3b_fft_64k(
         "max_tokens": 4096,
         "loss_fn": "ppo",
         "loss_fn_config": {"clip_low_threshold": 0.8, "clip_high_threshold": 1.28},
-        "eval_every": 0,
         "log_path": "/tmp/spindle-recipe",
     }
     return SpindleRecipe(
