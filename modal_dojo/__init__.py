@@ -71,6 +71,10 @@ _EXPORTS = {
         "modal_dojo.train_recipes.miles_recipe.deepseek_v41_flash_lora",
         "DeepSeek_V4_1_Flash_LoRA_Recipe",
     ),
+    "DeepSeek_V4_1_Flash_1214_LoRA": (
+        "modal_dojo.common.models.deepseek_v41_flash",
+        "DeepSeek_V4_1_Flash_1214_LoRA",
+    ),
     "DeepSeek_V4_1_Flash_Recipe": (
         "modal_dojo.train_recipes.miles_recipe",
         "DeepSeek_V4_1_Flash_Recipe",
@@ -287,6 +291,7 @@ __all__ = [
     "DeepSeek_V4_1_Flash_Recipe",
     "DeepSeek_V4_1_Flash_LoRA",
     "DeepSeek_V4_1_Flash_LoRA_Recipe",
+    "DeepSeek_V4_1_Flash_1214_LoRA",
     "Gemma4_26B_A4B",
     "Gemma4_26B_A4B_Recipe",
     "GLM_4_7",
