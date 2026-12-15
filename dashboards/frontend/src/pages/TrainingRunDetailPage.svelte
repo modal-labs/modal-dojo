@@ -19,6 +19,7 @@
   import MetricsRangeDropdown from "../components/MetricsRangeDropdown.svelte";
   import ZoomOutButton from "../components/ZoomOutButton.svelte";
   import RunMetricsPanel from "../components/RunMetricsPanel.svelte";
+  import { STANDARD_ERROR_LINES, evalCardSeriesByRollout } from "../lib/evalCards.js";
   import { toEpochSeconds } from "../lib/format.js";
   import {
     getTimeRangeParams,
@@ -1041,6 +1042,14 @@
     })),
   );
 
+  // The checkpoint evals' cards, charted under the reward on its rollout axis.
+  // With the whole run in view they take the reward's x range, so the two line up.
+  let evalRewardCharts = $derived(evalCardSeriesByRollout(run?.metadata?.modal_evals));
+  let rewardXExtent = $derived.by(() => {
+    const xs = rewardChartData.map((row) => row.x);
+    return xs.length > 1 ? [Math.min(...xs), Math.max(...xs)] : null;
+  });
+
   // Custom reward-function tags: any numeric sample.metadata key a reward fn
   // sets (e.g. sample.metadata["step_K"] = k) gets aggregated per rollout on
   // the backend (TrainingRolloutResult.tag_stats) and charted here the same
@@ -1409,6 +1418,26 @@
                 </div>
               {/if}
             </div>
+
+            {#each evalRewardCharts as chart (chart.name)}
+              <div class="rollout-chart">
+                <div class="chart-scroll">
+                  <LineChart
+                    title={`Eval: ${chart.name}`}
+                    data={chart.data}
+                    label="value"
+                    lines={chart.data.some((row) => "lo" in row) ? STANDARD_ERROR_LINES : []}
+                    formatX={(row) => `step ${row.step} · after rollout ${row.x}`}
+                    formatY={formatMetricValue}
+                    ariaLabel={`Eval ${chart.name} chart`}
+                    xDomain={chartXDomain ?? rewardXExtent}
+                    onChangeDomainX={onChartDomainChange}
+                    xToTime={chartXToTime}
+                    timeToX={chartTimeToX}
+                  />
+                </div>
+              </div>
+            {/each}
 
             <!-- Score distribution: second graph, above the advantage graphs. -->
             <div class="rollout-chart">
