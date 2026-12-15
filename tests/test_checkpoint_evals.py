@@ -15,6 +15,7 @@ from modal_dojo.common.checkpoint_evals import ModalEval, serve_checkpoint
 from modal_dojo.common.deployment import CustomDeployment
 from modal_dojo.common.errors import DojoConfigError
 from modal_dojo.common.run import TrainingRun
+from modal_dojo.train_recipes.slime_recipe.recipe import SlimeRecipe
 
 
 def _checkpoint(iteration: int) -> Checkpoint:
@@ -66,17 +67,24 @@ class _Deployment(CustomDeployment):
         pass
 
 
+_RECIPE_SETTINGS = {
+    "save_interval",
+    "num_rollout",
+    "num_epoch",
+    "load",
+    "start_rollout_id",
+    "extra_config",
+}
+
+
 def _train_config(**settings) -> SimpleNamespace:
     eval_settings = {"eval_id": "el-1", "every_n_steps": 40, "unauthenticated": True}
-    recipe = {"save_interval": 20, "num_rollout": 100, "num_epoch": None}
-    for name in list(settings):
-        if name in recipe:
-            recipe[name] = settings.pop(name)
+    recipe = {"save_interval": 20, "num_rollout": 100}
+    for name in _RECIPE_SETTINGS & settings.keys():
+        recipe[name] = settings.pop(name)
     return SimpleNamespace(
         model="base",
-        recipe=SimpleNamespace(
-            **recipe, effective_num_epoch=lambda: recipe["num_epoch"]
-        ),
+        recipe=SlimeRecipe(**recipe),
         eval=ModalEval(**{**eval_settings, **settings}),
     )
 
@@ -257,7 +265,19 @@ def test_a_case_whose_server_fails_frees_its_claim_and_a_lost_claim_is_taken_ove
         ({"save_interval": None}, "saves one only when training ends"),
         ({"save_interval": 30}, "isn't a multiple of recipe.save_interval=30"),
         ({"num_epoch": 2}, "set recipe.num_rollout rather than num_epoch"),
-        ({"num_rollout": 30}, "past the run's 30 steps"),
+        (
+            {"num_rollout": 30},
+            "no step between the run's start, step 0, and its end, step 30",
+        ),
+        # The framework takes extra_config's values over the fields'.
+        (
+            {"extra_config": {"save_interval": 30}},
+            "isn't a multiple of recipe.save_interval=30",
+        ),
+        ({"extra_config": {"num_rollout": 30}}, "its end, step 30"),
+        # Training saves only the steps after the one it starts from.
+        ({"start_rollout_id": 90}, "the run's start, step 90, and its end, step 100"),
+        ({"load": "/checkpoints/run-0"}, "Set recipe.start_rollout_id"),
         ({"recipe": SimpleNamespace(min_containers=1)}, "min_containers=0"),
         (
             {"solver_params": {"endpoint": "{endpoint_url}"}},
@@ -268,6 +288,44 @@ def test_a_case_whose_server_fails_frees_its_claim_and_a_lost_claim_is_taken_ove
 def test_launch_refuses_a_setting_that_could_never_evaluate(settings, message):
     with pytest.raises(DojoConfigError, match=message):
         checkpoint_evals.validate(_train_config(**settings))
+
+
+@pytest.mark.parametrize(
+    ("settings", "steps"),
+    [
+        ({}, [40, 80]),
+        # The framework takes extra_config's values over the fields'.
+        ({"extra_config": {"num_rollout": 200}}, [40, 80, 120, 160, 200]),
+        ({"save_interval": None, "extra_config": {"save_interval": 20}}, [40, 80]),
+        # A run that starts after step 40 never saves it.
+        ({"start_rollout_id": 50}, [80]),
+        ({"load": "/checkpoints/run-0", "start_rollout_id": 0}, [40, 80]),
+    ],
+)
+def test_launch_submits_the_steps_training_saves(
+    monkeypatch, serving, run, settings, steps
+):
+    submitted = []
+
+    class _Release:
+        def __call__(self, *, source):
+            return self
+
+        @property
+        def run(self):
+            def spawn(**request):
+                submitted.append(request["name"])
+                return SimpleNamespace(job_id=f"jb-{len(submitted)}")
+
+            return SimpleNamespace(spawn=spawn)
+
+    monkeypatch.setattr(checkpoint_evals, "_release", lambda config: _Release())
+    config = _train_config(**settings)
+
+    checkpoint_evals.validate(config)
+    checkpoint_evals.start(config, "run-1")
+
+    assert submitted == [f"run-1 step {step}" for step in steps]
 
 
 def test_launch_looks_the_eval_up_before_training_starts(monkeypatch):

@@ -119,12 +119,29 @@ def _release(config: ModalEval) -> Any:
     return modal_evals.Eval.from_id(config.eval_id)
 
 
+def _setting(recipe: Any, name: str) -> Any:
+    """A recipe setting as the framework gets it: ``extra_config``'s value when it sets one, else the field's."""
+    return recipe._escape_hatch_values().get(name, getattr(recipe, name, None))
+
+
+def _first_step(recipe: Any) -> int:
+    """The step training starts after: ``start_rollout_id``, or 0 for a run that starts fresh."""
+    start = _setting(recipe, "start_rollout_id")
+    if start is None and _setting(recipe, "load"):
+        raise DojoConfigError(
+            "TrainConfig.eval submits a run for each due checkpoint at launch, but a run "
+            "that continues from recipe.load starts at the iteration stored there, which "
+            "isn't known until it runs. Set recipe.start_rollout_id."
+        )
+    return start or 0
+
+
 def validate(train_config: TrainConfig) -> None:
     """Fail before launch if the eval can't run as configured."""
     config = train_config.eval
     assert config is not None
     recipe = train_config.recipe
-    interval = getattr(recipe, "save_interval", None)
+    interval = _setting(recipe, "save_interval")
     if not interval:
         raise DojoConfigError(
             f"TrainConfig.eval evaluates the checkpoint saved every {config.every_n_steps} "
@@ -136,15 +153,19 @@ def validate(train_config: TrainConfig) -> None:
             f"TrainConfig.eval every_n_steps={config.every_n_steps} isn't a multiple of "
             f"recipe.save_interval={interval}, so no checkpoint is saved on those steps."
         )
-    if recipe.effective_num_epoch() is not None or not recipe.num_rollout:
+    num_rollout = _setting(recipe, "num_rollout")
+    if recipe.effective_num_epoch() is not None or not num_rollout:
         raise DojoConfigError(
             "TrainConfig.eval submits a run for each due checkpoint at launch, so it needs "
             "the run's length in steps: set recipe.num_rollout rather than num_epoch."
         )
-    if config.every_n_steps > recipe.num_rollout:
+    # Training saves only the steps after the one it starts from.
+    first = _first_step(recipe)
+    if num_rollout // config.every_n_steps * config.every_n_steps <= first:
         raise DojoConfigError(
-            f"TrainConfig.eval every_n_steps={config.every_n_steps} is past the run's "
-            f"{recipe.num_rollout} steps, so no checkpoint would be evaluated."
+            f"TrainConfig.eval every_n_steps={config.every_n_steps} has no step between "
+            f"the run's start, step {first}, and its end, step {num_rollout}, so no "
+            "checkpoint would be evaluated."
         )
     if getattr(config.recipe, "min_containers", 0):
         raise DojoConfigError(
@@ -173,8 +194,11 @@ def start(train_config: TrainConfig, training_run_id: str) -> None:
     }
     records = []
     try:
-        num_rollout = train_config.recipe.num_rollout
-        for step in range(config.every_n_steps, num_rollout + 1, config.every_n_steps):
+        num_rollout = _setting(train_config.recipe, "num_rollout")
+        every = config.every_n_steps
+        # The due steps after the one training starts from, since it saves only those.
+        after = (_first_step(train_config.recipe) // every + 1) * every
+        for step in range(after, num_rollout + 1, every):
             placeholders = _placeholders(training_run_id, step)
             submitted = release(source=render(config.source, placeholders)).run.spawn(
                 solver_params=render(config.solver_params, placeholders),
