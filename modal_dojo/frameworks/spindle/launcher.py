@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import os
 
@@ -91,6 +92,10 @@ def routed_clients(
             create_full_training_client,
             create_full_training_client_async,
         )
+        from tinker.lib.public_interfaces.api_future import AwaitableConcurrentFuture
+        from tinker.lib.public_interfaces.backcompat_training_client_future import (
+            BackcompatTrainingClientFuture,
+        )
 
     original = tinker.ServiceClient
 
@@ -120,11 +125,16 @@ def routed_clients(
 
         def create_lora_training_client(self, base_model, *args, **kwargs):
             if self._full(base_model):
-                return create_full_training_client(
+                # Like the SDK, return a future of the client without blocking the caller.
+                executor = ThreadPoolExecutor(max_workers=1)
+                future = executor.submit(
+                    create_full_training_client,
                     self,
                     self._route(base_model),
                     user_metadata=kwargs.get("user_metadata"),
                 )
+                executor.shutdown(wait=False)
+                return BackcompatTrainingClientFuture(AwaitableConcurrentFuture(future))
             return super().create_lora_training_client(
                 self._route(base_model), *args, **kwargs
             )

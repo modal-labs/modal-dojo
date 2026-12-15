@@ -138,11 +138,15 @@ def test_full_parameterization_selects_full_backends_and_creates_full_clients(
     async def create_lora(self, model, *args, **kwargs):
         created.append(("lora", model, kwargs))
 
+    def create_full_sync(service, model, **kwargs):
+        created.append(("full-sync", model, kwargs))
+        return "client"
+
     monkeypatch.setitem(
         sys.modules,
         "spindle.client",
         SimpleNamespace(
-            create_full_training_client=None,
+            create_full_training_client=create_full_sync,
             create_full_training_client_async=create_full,
         ),
     )
@@ -159,7 +163,13 @@ def test_full_parameterization_selects_full_backends_and_creates_full_clients(
             )
         )
         asyncio.run(service.create_lora_training_client_async("other/model", rank=8))
+
+        async def awaited_sync_client():
+            return await service.create_lora_training_client(MODEL, rank=32)
+
+        assert asyncio.run(awaited_sync_client()) == "client"
     assert created == [
         ("full", "qwen-full", {"user_metadata": {"a": "b"}}),
         ("lora", "other/model", {"rank": 8}),
+        ("full-sync", "qwen-full", {"user_metadata": None}),
     ]
