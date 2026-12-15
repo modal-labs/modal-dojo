@@ -307,6 +307,7 @@ def test_framework_status_url_override_does_not_block_eval_dashboard(
     fake_train = SimpleNamespace(
         recipe=SimpleNamespace(),
         model=SimpleNamespace(),
+        eval=None,
         _generate_training_run_id=lambda: "run-1",
     )
     with pytest.raises(_StopLaunch):
