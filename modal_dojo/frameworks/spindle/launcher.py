@@ -82,10 +82,7 @@ def check_server(
 def routed_clients(
     base_url: str, model_name: str, deployment: str | None, *, full: bool = False
 ):
-    """Route SDK model creation without changing Cookbook's tokenizer model.
-
-    With ``full``, LoRA training client requests create full-parameter clients.
-    """
+    """Route SDK model creation without changing Cookbook's tokenizer model."""
     import tinker
 
     if full:
@@ -118,8 +115,11 @@ def routed_clients(
                 self._dojo_route if self._dojo_route and model == model_name else model
             )
 
+        def _full(self, model):
+            return full and self._dojo_route is not None and model == model_name
+
         def create_lora_training_client(self, base_model, *args, **kwargs):
-            if full:
+            if self._full(base_model):
                 return create_full_training_client(
                     self,
                     self._route(base_model),
@@ -130,7 +130,7 @@ def routed_clients(
             )
 
         async def create_lora_training_client_async(self, base_model, *args, **kwargs):
-            if full:
+            if self._full(base_model):
                 return await create_full_training_client_async(
                     self,
                     self._route(base_model),

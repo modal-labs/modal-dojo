@@ -134,7 +134,7 @@ def resolve_connection(
 def _confirm_deploy(config, environment: str, *, yes: bool):
     description = (
         f"Deploy {SERVER_NAME} in Modal environment {environment!r} for {config.model} "
-        f"({config.max_context_length} context, "
+        f"({config.parameterization}, {config.max_context_length} context, "
         f"{config.trainer_nodes * config.trainer_gpus_per_node} x {config.trainer_gpu} trainer, "
         f"{config.inference_gpus_per_node} x {config.inference_gpu} per sampler)? "
         "The server will remain available for future runs."

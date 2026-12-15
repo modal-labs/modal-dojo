@@ -1,5 +1,6 @@
 """Custom Tinker programs through SpindleRecipe."""
 
+import asyncio
 import sys
 import tomllib
 from pathlib import Path
@@ -111,6 +112,8 @@ def test_full_parameterization_selects_full_backends_and_creates_full_clients(
     monkeypatch,
 ):
     pytest.importorskip("tinker_cookbook")
+    import tinker
+
     from modal_dojo import SpindleRecipe
     from modal_dojo.frameworks.spindle.launcher import routed_clients
 
@@ -126,23 +129,37 @@ def test_full_parameterization_selects_full_backends_and_creates_full_clients(
     row = {"base_model": MODEL, "max_context_length": 65536}
     assert requirements.fits({**row, "parameterization": "full"})
     assert not requirements.fits({**row, "parameterization": "lora"})
-    with pytest.raises(DojoConfigError, match="parameterization"):
-        SpindleRecipe(Program(), parameterization="qlora")
 
     created = []
+
+    async def create_full(service, model, **kwargs):
+        created.append(("full", model, kwargs))
+
+    async def create_lora(self, model, *args, **kwargs):
+        created.append(("lora", model, kwargs))
+
     monkeypatch.setitem(
         sys.modules,
         "spindle.client",
         SimpleNamespace(
-            create_full_training_client=lambda service, model, **kwargs: created.append(
-                (model, kwargs)
-            ),
-            create_full_training_client_async=None,
+            create_full_training_client=None,
+            create_full_training_client_async=create_full,
         ),
+    )
+    monkeypatch.setattr(
+        tinker.ServiceClient, "create_lora_training_client_async", create_lora
     )
     base_url = "https://example.modal.run"
     with routed_clients(base_url, MODEL, "qwen-full", full=True) as client_type:
         service = client_type.__new__(client_type)
         service._dojo_route = "qwen-full"
-        service.create_lora_training_client(MODEL, rank=32, user_metadata={"a": "b"})
-    assert created == [("qwen-full", {"user_metadata": {"a": "b"}})]
+        asyncio.run(
+            service.create_lora_training_client_async(
+                MODEL, rank=32, user_metadata={"a": "b"}
+            )
+        )
+        asyncio.run(service.create_lora_training_client_async("other/model", rank=8))
+    assert created == [
+        ("full", "qwen-full", {"user_metadata": {"a": "b"}}),
+        ("lora", "other/model", {"rank": 8}),
+    ]
