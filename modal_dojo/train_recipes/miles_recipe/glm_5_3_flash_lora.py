@@ -42,6 +42,7 @@ class GLM_5_3_Flash_LoRA_Recipe(MilesRecipe):
     """
 
     model_config_class: ClassVar[type[ModelConfig]] = GLM_5_3_Flash_LoRA
+    kernel_cache: bool = True
     docker_image: str = (
         "modalresearch/miles:dojo-dev-202610180955@sha256:"
         "4f64debc50ac1977d30caf44d9c1d76a494e3a6b46830bfd7f5d801934e019b9"
@@ -145,8 +146,6 @@ class GLM_5_3_Flash_LoRA_Recipe(MilesRecipe):
             "SGLANG_HEALTH_CHECK_TIMEOUT": "120",
             "PYTHONFAULTHANDLER": "1",
             "TORCHINDUCTOR_COMPILE_THREADS": "1",
-            "TRITON_CACHE_DIR": "/tmp/triton_cache",
-            "TORCHINDUCTOR_CACHE_DIR": "/tmp/inductor_cache",
         }
     )
 

@@ -10,7 +10,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
-from modal import App, Image, __version__ as MODAL_VERSION
+from modal import App, Image, Volume, __version__ as MODAL_VERSION
 
 from modal_dojo.common import (
     hf_secrets,
@@ -70,6 +70,7 @@ from modal_dojo.common.convert_lock import (
 from modal_dojo.common.torch_dist_checkpoint import (
     is_complete_torch_dist_checkpoint_storage,
 )
+from modal_dojo.train_recipes.base import SGLANG_CACHE_PATH
 from modal_dojo.train_recipes.miles_recipe.recipe import (
     CHECKPOINTS_PATH,
     DATA_PATH,
@@ -233,6 +234,11 @@ def _build_miles_base_image(
 
     image = apply_source_overlays(image, recipe)
 
+    if recipe.kernel_cache:
+        image = image.run_commands(
+            f"mkdir -p {SGLANG_CACHE_PATH} && mv {SGLANG_CACHE_PATH} {_SGLANG_IMAGE_CACHE}"
+        )
+
     if recipe.image_run_commands:
         image = image.run_commands(*recipe.image_run_commands)
 
@@ -263,6 +269,34 @@ def _build_miles_base_image(
     )
 
     return image
+
+
+_SGLANG_IMAGE_CACHE = f"{SGLANG_CACHE_PATH}-image"
+
+
+def _restore_image_sglang_cache() -> None:
+    """Copy the files the image ships in SGLang's cache directory onto the volume."""
+    shutil.copytree(_SGLANG_IMAGE_CACHE, SGLANG_CACHE_PATH, dirs_exist_ok=True)
+
+
+def _sglang_cache_volume(docker_image: str) -> Volume:
+    """One SGLang cache volume per image version."""
+    tag = docker_image.partition("@")[0].rpartition(":")[2]
+    return Volume.from_name(f"sglang-cache-{tag}", create_if_missing=True)
+
+
+def _kernel_cache_environment(miles: MilesRecipe) -> dict[str, str]:
+    """Send the trainer's kernel caches to the folders SGLang uses for its own."""
+    environment = dict(miles.environment)
+    if miles.kernel_cache:
+        for key, value in {
+            "TRITON_CACHE_DIR": str(SGLANG_CACHE_PATH / "triton"),
+            "TORCHINDUCTOR_CACHE_DIR": str(SGLANG_CACHE_PATH / "inductor"),
+            "TILELANG_CACHE_DIR": str(SGLANG_CACHE_PATH / "tilelang"),
+            "TRITON_CACHE_AUTOTUNING": "1",
+        }.items():
+            environment.setdefault(key, value)
+    return environment
 
 
 def _remap_kernel_cache_dirs(
@@ -388,7 +422,11 @@ def build_miles_app(
     hf_cache_volume = all_volumes[str(HF_CACHE_PATH)]
     data_volume = all_volumes[str(DATA_PATH)]
     checkpoints_volume = all_volumes[checkpoints_mount_path]
-    environment = _remap_kernel_cache_dirs(miles.environment, checkpoints_mount_path)
+    if miles.kernel_cache:
+        all_volumes[str(SGLANG_CACHE_PATH)] = _sglang_cache_volume(miles.docker_image)
+    environment = _remap_kernel_cache_dirs(
+        _kernel_cache_environment(miles), checkpoints_mount_path
+    )
     checkpoint_dir = compute_recipe_save_root(
         miles,
         recipe_default_save_root=str(CHECKPOINTS_PATH),
@@ -828,6 +866,9 @@ def build_miles_app(
                 environment,
                 required=miles.model_name == "kimi_k3",
             )
+
+        if miles.kernel_cache:
+            _restore_image_sglang_cache()
 
         cluster.start_ray()
 

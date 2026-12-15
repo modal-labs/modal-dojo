@@ -42,6 +42,7 @@ from modal_dojo.train_recipes.validation import (
 )
 
 _MILES_SKIP = {
+    "kernel_cache",
     "environment",
     "async_mode",
     "miles_model_script",
@@ -483,6 +484,9 @@ class MilesRecipe(BaseTrainRecipe):
             Keyword arguments for tokenizer ``apply_chat_template``, passed as JSON.
         train_env_vars:
             Env vars for the training processes, passed as inline JSON.
+        kernel_cache:
+            Keep the compiled kernels in SGLang's cache directory on an
+            ``sglang-cache`` volume, so later runs reuse them.
         multimodal_keys:
             Multimodal dataset columns passed as JSON.
         substep_timing:
@@ -722,6 +726,7 @@ class MilesRecipe(BaseTrainRecipe):
     sglang_config: dict | str | None = None
     apply_chat_template_kwargs: str | dict = ""
     train_env_vars: dict | str | None = None
+    kernel_cache: bool = False
     multimodal_keys: dict | str | None = None
 
     # ── Validators ───────────────────────────────────────────────────────────

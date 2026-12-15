@@ -77,6 +77,7 @@ class GLM_5_3_Flash_LoRA_256k_Recipe(MilesRecipe):
     """GLM-5.3-Flash rank-16 bridge LoRA for 256k context on 4 H200:8 nodes."""
 
     model_config_class: ClassVar[type[ModelConfig]] = GLM_5_3_Flash_LoRA
+    kernel_cache: bool = True
     docker_image: str = (
         "modalresearch/miles:dojo-dev-202610140350@sha256:"
         "97438bed2a81d8e114f4e218331e9bfce8a8cb6e0d8eb21361261d8cf888903c"
@@ -162,8 +163,6 @@ class GLM_5_3_Flash_LoRA_256k_Recipe(MilesRecipe):
             "SGLANG_HEALTH_CHECK_TIMEOUT": "120",
             "PYTHONFAULTHANDLER": "1",
             "TORCHINDUCTOR_COMPILE_THREADS": "1",
-            "TRITON_CACHE_DIR": "/tmp/triton_cache",
-            "TORCHINDUCTOR_CACHE_DIR": "/tmp/inductor_cache",
         }
     )
 
