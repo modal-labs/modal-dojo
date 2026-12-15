@@ -4,11 +4,8 @@
   import StatusPill from "./StatusPill.svelte";
   import FrameworkStageProgress from "./FrameworkStageProgress.svelte";
   import TimeAgo from "./TimeAgo.svelte";
-  import LineChart from "./LineChart.svelte";
   import { formatTagValue, getGroupTags } from "../lib/format.js";
   import { normalizeMetricLinks } from "../lib/metricLinks.js";
-  import { STANDARD_ERROR_LINES, evalCardSeries } from "../lib/evalCards.js";
-  import { formatMetricValue } from "../lib/metricSeries.js";
 
   // The run-summary block shared by the list drawer and the detail page's
   // Summary tab, so both render identical metadata: status, stage, model,
@@ -91,8 +88,6 @@
           .sort((a, b) => (Number(a.step) || 0) - (Number(b.step) || 0))
       : [];
   });
-  // Each card's value by step, for the eval runs whose results were saved when read.
-  let evalCharts = $derived(evalCardSeries(evalRuns));
   let attemptMetadata = $derived.by(() => {
     const state = run?.resume_state;
     if (!state) return null;
@@ -403,25 +398,6 @@
             {/if}
           {/each}
         </div>
-        {#if evalCharts.length}
-          <div class="metric-grid mt-[10px]">
-            {#each evalCharts as chart (chart.name)}
-              <div class="metric-panel">
-                <LineChart
-                  title={chart.name}
-                  data={chart.data}
-                  height={140}
-                  label="value"
-                  lines={chart.data.some((point) => "lo" in point) ? STANDARD_ERROR_LINES : []}
-                  axes
-                  ariaLabel={`${chart.name} by step`}
-                  formatX={(row) => `Step ${row?.x ?? ""}`}
-                  formatY={formatMetricValue}
-                />
-              </div>
-            {/each}
-          </div>
-        {/if}
       </section>
     {/if}
 

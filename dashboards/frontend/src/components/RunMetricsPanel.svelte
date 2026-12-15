@@ -7,9 +7,12 @@
   import GroupSection from "./GroupSection.svelte";
   import LineChart from "./LineChart.svelte";
   import { fetchRunMetrics } from "../lib/api.js";
+  import { STANDARD_ERROR_LINES, evalCardSeries } from "../lib/evalCards.js";
   import { formatMetricValue, groupMetricKeys, metricAxisLabel } from "../lib/metricSeries.js";
 
-  let { runId, isRunning = false } = $props();
+  // `evalRecords`: the run's Modal Evals records (`metadata.modal_evals`), charted
+  // per card under an `evals` group on the training-step axis.
+  let { runId, isRunning = false, evalRecords = [] } = $props();
 
   const POLL_MS = 5000;
 
@@ -54,12 +57,19 @@
   });
 
   let series = $derived(payload?.series ?? {});
-  let stepKeys = $derived(payload?.step_keys ?? {});
-  let allKeys = $derived(Object.keys(series));
+  let evalSeries = $derived(
+    new Map(evalCardSeries(evalRecords).map(({ name, data }) => [`evals/${name}`, data])),
+  );
+  let stepKeys = $derived({
+    ...(payload?.step_keys ?? {}),
+    ...Object.fromEntries([...evalSeries.keys()].map((key) => [key, "train/step"])),
+  });
+  let allKeys = $derived([...new Set([...Object.keys(series), ...evalSeries.keys()])]);
   let groups = $derived(groupMetricKeys(allKeys, search));
   let rows = $derived.by(() => {
     const out = new Map();
-    for (const key of allKeys) out.set(key, series[key].map(([x, y]) => ({ x, y })));
+    for (const key of Object.keys(series)) out.set(key, series[key].map(([x, y]) => ({ x, y })));
+    for (const [key, data] of evalSeries) out.set(key, data);
     return out;
   });
 
@@ -126,6 +136,7 @@
                 data={rows.get(key)}
                 height={150}
                 label="value"
+                lines={rows.get(key)?.some((row) => "lo" in row) ? STANDARD_ERROR_LINES : []}
                 axes
                 ariaLabel={`${key} over ${metricAxisLabel(stepKeys[key]).toLowerCase()}s`}
                 formatX={(row) => `${metricAxisLabel(stepKeys[key])} ${row?.x ?? ""}`}
