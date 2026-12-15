@@ -178,6 +178,17 @@ def validate(train_config: TrainConfig) -> None:
     _release(config)
 
 
+def _runs_dashboard() -> str:
+    """Where Modal's dashboard shows the eval runs of the environment the run launches in."""
+    import modal
+
+    workspace = modal.Workspace.from_context()
+    workspace.hydrate()
+    environment = modal.Environment.from_context()
+    environment.hydrate()
+    return f"https://modal.com/evaluations/{workspace.name}/{environment.name}"
+
+
 def start(train_config: TrainConfig, training_run_id: str) -> None:
     """Submit a run of the eval for each due checkpoint and record it on the training run."""
     from modal_dojo.common.run import TrainingRun
@@ -185,6 +196,7 @@ def start(train_config: TrainConfig, training_run_id: str) -> None:
     config = train_config.eval
     assert config is not None
     release = _release(config)
+    dashboard = _runs_dashboard()
     # The run records its model only when training ends.
     serving = modal.Dict.from_name(SERVING_DICT, create_if_missing=True)
     serving[training_run_id] = {
@@ -212,6 +224,7 @@ def start(train_config: TrainConfig, training_run_id: str) -> None:
                     "step": step,
                     "eval_id": config.eval_id,
                     "job_id": submitted.job_id,
+                    "url": f"{dashboard}/{submitted.job_id}",
                 }
             )
     finally:

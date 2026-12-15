@@ -100,6 +100,14 @@ def serving(monkeypatch) -> _Dict:
 
 
 @pytest.fixture
+def dashboard(monkeypatch) -> str:
+    """Where Modal's dashboard shows the launch environment's eval runs."""
+    dashboard = "https://modal.com/evaluations/acme/main"
+    monkeypatch.setattr(checkpoint_evals, "_runs_dashboard", lambda: dashboard)
+    return dashboard
+
+
+@pytest.fixture
 def run(monkeypatch) -> _Run:
     run = _Run([19, 39])
     monkeypatch.setattr(TrainingRun, "from_id", classmethod(lambda cls, run_id: run))
@@ -111,7 +119,7 @@ def test_checkpoint_names_count_steps_from_zero():
 
 
 def test_launch_submits_a_run_per_due_checkpoint_as_the_launcher(
-    monkeypatch, serving, run
+    monkeypatch, serving, run, dashboard
 ):
     submitted = []
 
@@ -156,8 +164,21 @@ def test_launch_submits_a_run_per_due_checkpoint_as_the_launcher(
     ]
     assert run.saved == []
     assert run.metadata[checkpoint_evals.METADATA_KEY] == [
-        {"checkpoint": "iter_0000039", "step": 40, "eval_id": "el-1", "job_id": "jb-1"},
-        {"checkpoint": "iter_0000079", "step": 80, "eval_id": "el-1", "job_id": "jb-2"},
+        {
+            "checkpoint": "iter_0000039",
+            "step": 40,
+            "eval_id": "el-1",
+            "job_id": "jb-1",
+            # Each run links to its page in Modal's dashboard.
+            "url": f"{dashboard}/jb-1",
+        },
+        {
+            "checkpoint": "iter_0000079",
+            "step": 80,
+            "eval_id": "el-1",
+            "job_id": "jb-2",
+            "url": f"{dashboard}/jb-2",
+        },
     ]
     # In one write, so no handle on the run ever loads part of the list and writes it back over the rest.
     assert len(run.writes) == 1
@@ -170,7 +191,7 @@ def test_launch_submits_a_run_per_due_checkpoint_as_the_launcher(
 
 
 def test_a_launch_that_fails_partway_records_the_runs_it_submitted(
-    monkeypatch, serving, run
+    monkeypatch, serving, run, dashboard
 ):
     class _Release:
         def __call__(self, *, source):
@@ -192,7 +213,13 @@ def test_a_launch_that_fails_partway_records_the_runs_it_submitted(
 
     # Step 40's run exists, so the training run shows it.
     assert run.metadata[checkpoint_evals.METADATA_KEY] == [
-        {"checkpoint": "iter_0000039", "step": 40, "eval_id": "el-1", "job_id": "jb-1"}
+        {
+            "checkpoint": "iter_0000039",
+            "step": 40,
+            "eval_id": "el-1",
+            "job_id": "jb-1",
+            "url": f"{dashboard}/jb-1",
+        }
     ]
 
 
@@ -303,7 +330,7 @@ def test_launch_refuses_a_setting_that_could_never_evaluate(settings, message):
     ],
 )
 def test_launch_submits_the_steps_training_saves(
-    monkeypatch, serving, run, settings, steps
+    monkeypatch, serving, run, dashboard, settings, steps
 ):
     submitted = []
 
