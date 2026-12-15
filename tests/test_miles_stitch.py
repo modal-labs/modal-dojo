@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import modal
 import pytest
 
@@ -284,3 +286,60 @@ def test_stitch_reuses_dojo_sglang_1_flag_normalization():
             rollout_num_gpus_per_engine=4,
             sglang_dp_size=4,
         )
+
+
+@pytest.mark.parametrize("takes_reachable_host", [True, False])
+def test_engine_plan_runs_on_miles_with_and_without_reachable_host(
+    monkeypatch, takes_reachable_host
+):
+    import types
+
+    seen = {}
+
+    def compute_new(args, *, host, reachable_host, **kwargs):
+        seen.update(host=host, reachable_host=reachable_host)
+        return {"host": host}
+
+    def compute_old(args, *, host, **kwargs):
+        # Older Miles has no such parameter: it must not be sent one.
+        assert "reachable_host" not in kwargs
+        seen.update(host=host)
+        return {"host": host}
+
+    args = types.SimpleNamespace(
+        rollout_num_gpus_per_engine=8,
+        sglang=types.SimpleNamespace(base_args={"tp_size": 8, "pp_size": 1}),
+        fully_async=False,
+    )
+    modules = {
+        "miles": types.ModuleType("miles"),
+        "miles.backends": types.ModuleType("miles.backends"),
+        "miles.backends.sglang_utils": types.ModuleType("miles.backends.sglang_utils"),
+        "miles.backends.sglang_utils.server_args_utils": types.SimpleNamespace(
+            server_args_to_argv=lambda server: ["--host", server["host"]]
+        ),
+        "miles.backends.sglang_utils.sglang_engine": types.SimpleNamespace(
+            _compute_server_args=compute_new if takes_reachable_host else compute_old,
+            compute_health_check_timeout_seconds=lambda pp_size: 30,
+        ),
+        "miles.ray": types.ModuleType("miles.ray"),
+        "miles.ray.specs": types.ModuleType("miles.ray.specs"),
+        "miles.ray.specs.inference": types.SimpleNamespace(
+            compute_inference_engine_env_vars=lambda args, **kwargs: {"A": "1"}
+        ),
+        "miles.utils": types.ModuleType("miles.utils"),
+        "miles.utils.arguments": types.SimpleNamespace(parse_args=lambda: args),
+    }
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(sys, "argv", list(sys.argv))
+
+    _, engine_env, gpus = stitch._launch_from_miles(
+        ["--rollout-num-gpus-per-engine", "8"]
+    )
+
+    assert (engine_env, gpus) == ({"A": "1"}, 8)
+    expected = {"host": "127.0.0.1"}
+    if takes_reachable_host:
+        expected["reachable_host"] = "127.0.0.1"
+    assert seen == expected
