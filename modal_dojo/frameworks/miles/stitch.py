@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import shlex
@@ -306,12 +307,20 @@ def _launch_from_miles(argv: list[str]) -> tuple[dict[str, str], dict[str, str],
         args.sglang.base_args["tp_size"],
         args.sglang.base_args["pp_size"],
     )
+    # Newer Miles also takes the address clients reach the engine at (its output store's);
+    # this plan binds nothing, so it is the bind host.
+    reachable = (
+        {"reachable_host": "127.0.0.1"}
+        if "reachable_host" in inspect.signature(_compute_server_args).parameters
+        else {}
+    )
     server = _compute_server_args(
         args,
         node_rank=0,
         dist_init_addr=None,
         nccl_port=None,
         host="127.0.0.1",
+        **reachable,
         port=0,
         disaggregation_bootstrap_port=None,
         base_gpu_id=0,
