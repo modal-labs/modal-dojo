@@ -277,7 +277,8 @@ def _ship_harbor_tasks(
             if ds.modal_volume:
                 root = f"{HARBOR_TASKS_PATH}/volumes/{ds.modal_volume}"
                 volumes[root] = Volume.from_name(ds.modal_volume)
-                ds.path = str(PurePosixPath(root, ds.path))
+                # path is relative to the volume root; a leading slash would escape it
+                ds.path = str(PurePosixPath(root, ds.path.lstrip("/")))
             else:
                 local = ds._resolve_task_root()
                 ds.path = f"{HARBOR_TASKS_PATH}/local{local}"
@@ -397,10 +398,15 @@ def build_miles_app(
     _caller_module, caller_script = resolve_caller_context()
 
     uses_harbor = isinstance(dataset, HarborTasks)
-    if uses_harbor and (miles.custom_generate_function or miles.custom_rm_function):
+    if uses_harbor and (
+        miles.custom_generate_function
+        or miles.custom_rm_function
+        or set(harbor.OWNED_KEYS) & set(miles.extra_config or {})
+    ):
         raise DojoConfigError(
             "HarborTasks provides the rollout and reward, so the recipe can't set "
-            "custom_generate_function or custom_rm_function"
+            "custom_generate_function, custom_rm_function, or "
+            f"{', '.join(harbor.OWNED_KEYS)} in extra_config"
         )
     image = _build_miles_base_image(miles, caller_script, uses_harbor=uses_harbor)
     image, harbor_volumes, (dataset, eval_dataset) = _ship_harbor_tasks(

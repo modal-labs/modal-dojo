@@ -86,7 +86,7 @@ train_dataset = harbor_tasks.split("train-*")
 eval_dataset = harbor_tasks.split("eval-*")
 ```
 
-`HarborTasks` works with Miles recipes. If one of `dataset` and `eval_dataset` is a `HarborTasks`, the other must be one too. Harbor provides the rollout and reward, so the recipe can't set `custom_generate_function` or `custom_rm_function`.
+`HarborTasks` works with Miles recipes. If one of `dataset` and `eval_dataset` is a `HarborTasks`, the other must be one too. Harbor provides the rollout and reward, so the recipe can't set `custom_generate_function` or `custom_rm_function`, or the matching `custom_generate_function_path`, `custom_agent_function_path`, or `custom_rm_path` keys in `extra_config`.
 
 ## Creating a custom dataset
 

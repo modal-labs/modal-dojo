@@ -9,6 +9,13 @@ from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
+# miles flags that wire harbor in as the rollout and reward, a recipe should not override them
+OWNED_KEYS = (
+    "custom_generate_function_path",
+    "custom_agent_function_path",
+    "custom_rm_path",
+)
+
 AGENT_CONFIG = {
     "custom_generate_function_path": "miles.rollout.generate_hub.agentic_tool_call.generate",
     "custom_agent_function_path": f"{__name__}.run",
@@ -103,7 +110,7 @@ async def run(base_url: str, metadata: dict[str, Any], **kwargs: Any) -> dict:
     return {"reward": reward, "error": error}
 
 
-async def reward(args: Any, samples: Any, **kwargs: Any) -> float | list:
+async def reward(args: Any, samples: Any, **kwargs: Any) -> float | None | list:
     if isinstance(samples, list):
-        return [sample.metadata.get("reward", 0.0) for sample in samples]
-    return samples.metadata.get("reward", 0.0)
+        return [sample.metadata.get("reward") for sample in samples]
+    return samples.metadata.get("reward")
