@@ -1859,7 +1859,7 @@
       </div>
     {:else if activeTab === "metrics"}
       <div class="tab-panel">
-        <RunMetricsPanel {runId} {isRunning} />
+        <RunMetricsPanel {runId} {isRunning} evalRecords={run?.metadata?.modal_evals} />
       </div>
     {/if}
   {/if}

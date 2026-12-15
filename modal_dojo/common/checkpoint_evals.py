@@ -20,6 +20,7 @@ from pydantic.dataclasses import dataclass
 from modal_dojo._api_reference import exclude_from_api_reference
 from modal_dojo.common.errors import DojoConfigError
 from modal_dojo.common.torch_dist_checkpoint import parse_torch_dist_iteration
+from modal_dojo.utils.metadata import MetadataStore, vol_get, vol_put
 
 if TYPE_CHECKING:
     from modal_dojo.common.checkpoint import Checkpoint
@@ -262,6 +263,44 @@ def current(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             record["error"] = f"{type(exc).__name__}: {exc}"[:500]
         read.append(record)
     return read
+
+
+def save_results(training_run_id: str, records: list[dict[str, Any]]) -> None:
+    """Save the status and cards of each record that was read, for the dashboard.
+
+    The dashboard can't read Modal Evals itself, so it shows what was saved here.
+    They're kept apart from the run's metadata, which the training run's own
+    handle writes back over as it saves.
+    """
+    read = {
+        record["job_id"]: {"status": record["status"], "cards": record["cards"]}
+        for record in records
+        if "error" not in record
+    }
+    if not read:
+        return
+    try:
+        saved = vol_get(MetadataStore.CHECKPOINT_EVAL_RESULTS, training_run_id)
+    except KeyError:
+        saved = {}
+    jobs = saved.get("jobs") if isinstance(saved, dict) else None
+    vol_put(
+        MetadataStore.CHECKPOINT_EVAL_RESULTS,
+        training_run_id,
+        {"jobs": {**(jobs if isinstance(jobs, dict) else {}), **read}},
+    )
+
+
+def with_saved_results(records: list[Any], saved: Any) -> list[Any]:
+    """``records`` with each job's last saved ``status`` and ``cards``."""
+    jobs = saved.get("jobs") if isinstance(saved, dict) else None
+    if not isinstance(jobs, dict):
+        return records
+    merged = []
+    for record in records:
+        result = jobs.get(record.get("job_id")) if isinstance(record, dict) else None
+        merged.append({**record, **result} if isinstance(result, dict) else record)
+    return merged
 
 
 def _saved_checkpoint(
