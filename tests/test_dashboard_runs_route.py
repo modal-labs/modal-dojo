@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from modal_dojo import _dashboard
 from modal_dojo.common import reporting
+from modal_dojo.common.checkpoint_evals import METADATA_KEY
 from modal_dojo.common.framework import Framework
 from modal_dojo.common.run import TrainingRun
 from modal_dojo.common.step_timing import RoleTimingRecord
@@ -127,6 +128,44 @@ def test_get_run_route_returns_one_typed_summary(fake_volume, monkeypatch, tmp_p
     assert summary["model"] == "Qwen/Qwen3-4B"
     assert summary["display_status"] == "completed"
     assert summary["train_result"]["checkpoint_dir"] == "/checkpoints/run-route-1"
+
+
+def test_get_run_route_adds_each_eval_run_s_saved_results(
+    fake_volume, monkeypatch, tmp_path
+):
+    TrainingRun(
+        training_run_id="run-evals",
+        modal_app_id="ap-evals",
+        framework=Framework.SLIME,
+        config={},
+        metadata={
+            METADATA_KEY: [
+                {"step": 40, "job_id": "jb-1", "url": "https://modal.com/x/jb-1"},
+                {"step": 80, "job_id": "jb-2", "url": "https://modal.com/x/jb-2"},
+            ]
+        },
+    ).save()
+    cards = {"A score": {"value": 0.5, "standard_error": 0.1}}
+    metadata.vol_put(
+        MetadataStore.CHECKPOINT_EVAL_RESULTS,
+        "run-evals",
+        {"jobs": {"jb-1": {"status": "succeeded", "cards": cards}}},
+    )
+
+    with _client(monkeypatch, tmp_path) as client:
+        response = client.get("/api/runs/run-evals")
+
+    assert response.status_code == 200
+    assert response.json()["metadata"][METADATA_KEY] == [
+        {
+            "step": 40,
+            "job_id": "jb-1",
+            "url": "https://modal.com/x/jb-1",
+            "status": "succeeded",
+            "cards": cards,
+        },
+        {"step": 80, "job_id": "jb-2", "url": "https://modal.com/x/jb-2"},
+    ]
 
 
 def test_get_run_route_returns_404_for_unknown_run(fake_volume, monkeypatch, tmp_path):

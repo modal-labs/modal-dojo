@@ -279,13 +279,22 @@ class TrainingRun(BaseModel):
         Each record has the ``checkpoint`` name, its ``step``, the ``eval_id``,
         the Modal Evals ``job_id``, and the job's current ``status`` and its
         report's ``cards``, plus ``error`` when they couldn't be read. Reading
-        them needs the modal-evals SDK.
+        them needs the modal-evals SDK. What's read is saved for the dashboard,
+        which charts the cards by step.
         """
-        from modal_dojo.common.checkpoint_evals import METADATA_KEY, current
+        from modal_dojo.common.checkpoint_evals import (
+            METADATA_KEY,
+            current,
+            save_results,
+        )
 
         self._reload()
         records = (self.metadata or {}).get(METADATA_KEY)
-        return current(records) if isinstance(records, list) else []
+        if not isinstance(records, list):
+            return []
+        read = current(records)
+        save_results(self.training_run_id, read)
+        return read
 
     def latest_checkpoint(self) -> "Checkpoint | None":
         checkpoints = self.checkpoints()

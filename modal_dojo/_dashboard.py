@@ -77,6 +77,7 @@ from modal_dojo.common.run_list import (
     filter_run_summaries,
     run_list_field_metadata,
 )
+from modal_dojo.common.checkpoint_evals import METADATA_KEY, with_saved_results
 from modal_dojo.common.run_summary import (
     JsonDict,
     RunSummary,
@@ -1195,7 +1196,19 @@ def fastapi_app():
             )
         except KeyError:
             result = None
-        return build_run_summary(run.model_dump(mode="json"), result)
+        record = run.model_dump(mode="json")
+        evals = (record.get("metadata") or {}).get(METADATA_KEY)
+        if isinstance(evals, list):
+            try:
+                saved = await vol_get(
+                    MetadataStore.CHECKPOINT_EVAL_RESULTS,
+                    training_run_id,
+                    is_async=True,
+                )
+            except KeyError:
+                saved = None
+            record["metadata"][METADATA_KEY] = with_saved_results(evals, saved)
+        return build_run_summary(record, result)
 
     def _component_manifest(
         run: TrainingRun, component_type: str, digest: str | None = None

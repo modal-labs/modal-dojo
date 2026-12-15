@@ -46,6 +46,9 @@ class MetadataStore(Enum):
     # One sub-directory per run holding step-range chunk files, see
     # ``common/metric_series.py``.
     METRIC_SERIES = "metric-series"
+    # Each Modal Evals job's last read status and cards, one record per training run, for the dashboard,
+    # which can't read Modal Evals itself. See ``common/checkpoint_evals.py``.
+    CHECKPOINT_EVAL_RESULTS = "checkpoint-eval-results"
 
 
 SUMMARY_KEY = "summary"

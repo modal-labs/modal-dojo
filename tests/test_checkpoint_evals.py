@@ -14,8 +14,10 @@ from modal_dojo.common.checkpoint import Checkpoint, CheckpointType
 from modal_dojo.common.checkpoint_evals import ModalEval, serve_checkpoint
 from modal_dojo.common.deployment import CustomDeployment
 from modal_dojo.common.errors import DojoConfigError
+from modal_dojo.common.framework import Framework
 from modal_dojo.common.run import TrainingRun
 from modal_dojo.train_recipes.slime_recipe.recipe import SlimeRecipe
+from modal_dojo.utils.metadata import MetadataStore, vol_get, vol_put
 
 
 def _checkpoint(iteration: int) -> Checkpoint:
@@ -400,3 +402,58 @@ def test_evaluations_read_each_run_s_status_and_cards(monkeypatch):
         "cards": {"score": 0.5},
     }
     assert read[1]["status"] == "unknown" and "job not found" in read[1]["error"]
+
+
+def test_evaluations_save_what_they_read_for_the_dashboard(fake_volume, monkeypatch):
+    TrainingRun(
+        training_run_id="run",
+        modal_app_id="ap-run",
+        framework=Framework.SLIME,
+        config={},
+        metadata={
+            checkpoint_evals.METADATA_KEY: [
+                {"step": 40, "job_id": "jb-1"},
+                {"step": 80, "job_id": "jb-2"},
+            ]
+        },
+    ).save()
+    vol_put(
+        MetadataStore.CHECKPOINT_EVAL_RESULTS,
+        "run",
+        {"jobs": {"jb-2": {"status": "running", "cards": {}}}},
+    )
+
+    def cli(command, **options):
+        if command[-1] == "jb-2":
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr="busy")
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout='{"status": "succeeded", "cards": {"score": {"value": 0.5}}}',
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", cli)
+
+    TrainingRun.from_id("run").evaluations()
+
+    # A job that can't be read keeps what was last saved for it.
+    assert vol_get(MetadataStore.CHECKPOINT_EVAL_RESULTS, "run") == {
+        "jobs": {
+            "jb-1": {"status": "succeeded", "cards": {"score": {"value": 0.5}}},
+            "jb-2": {"status": "running", "cards": {}},
+        }
+    }
+
+
+def test_saved_results_join_their_records_by_job():
+    records = [{"step": 40, "job_id": "jb-1"}, {"step": 80, "job_id": "jb-2"}, "x"]
+    saved = {"jobs": {"jb-1": {"status": "succeeded", "cards": {}}, "jb-2": "x"}}
+
+    assert checkpoint_evals.with_saved_results(records, saved) == [
+        {"step": 40, "job_id": "jb-1", "status": "succeeded", "cards": {}},
+        {"step": 80, "job_id": "jb-2"},
+        "x",
+    ]
+    assert checkpoint_evals.with_saved_results(records, None) == records
+    assert checkpoint_evals.with_saved_results(records, {"jobs": []}) == records
