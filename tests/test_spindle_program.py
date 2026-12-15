@@ -108,9 +108,6 @@ def test_custom_program_uses_backend_requirements_and_no_implicit_retries(monkey
         SpindleRecipe(SynchronousProgram())
 
 
-ROLLOUT = {"min_containers": 2}
-
-
 def test_full_parameterization_selects_full_backends_and_creates_full_clients(
     monkeypatch,
 ):
@@ -157,8 +154,9 @@ def test_full_parameterization_selects_full_backends_and_creates_full_clients(
         tinker.ServiceClient, "create_lora_training_client_async", create_lora
     )
     base_url = "https://example.modal.run"
+    rollout = {"min_containers": 2}
     with routed_clients(
-        base_url, MODEL, "qwen-full", full=True, rollout=ROLLOUT
+        base_url, MODEL, "qwen-full", full=True, rollout=rollout
     ) as client_type:
         service = client_type.__new__(client_type)
         service._dojo_route = "qwen-full"
@@ -174,7 +172,7 @@ def test_full_parameterization_selects_full_backends_and_creates_full_clients(
 
         assert asyncio.run(awaited_sync_client()) == "client"
     assert created == [
-        ("full", "qwen-full", {"user_metadata": {"a": "b"}, "rollout": ROLLOUT}),
+        ("full", "qwen-full", {"user_metadata": {"a": "b"}, "rollout": rollout}),
         ("lora", "other/model", {"rank": 8}),
-        ("full-sync", "qwen-full", {"user_metadata": None, "rollout": ROLLOUT}),
+        ("full-sync", "qwen-full", {"user_metadata": None, "rollout": rollout}),
     ]

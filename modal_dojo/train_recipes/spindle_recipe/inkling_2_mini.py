@@ -16,12 +16,9 @@ def inkling_2_mini_fft_64k(
 ) -> SpindleRecipe:
     """Full-parameter RL on a 64K Inkling-2-Mini Spindle backend.
 
-    Uses the batch, response length, learning rate and clipping of Dojo's
-    ``Inkling_2_Mini_64k_Recipe``: 8 prompts x 8 samples per step, 49,152
-    response tokens, learning rate 1e-6 and PPO clipping at 0.8 / 1.28.
-    Keeps eight sampler replicas warm, so each serves one group of eight.
-    ``config`` overrides any tinker-cookbook ``rl_train.Config`` field, and
-    ``rollout`` overrides the sampler pool sizing.
+    Defaults match ``Inkling_2_Mini_64k_Recipe``. ``config`` overrides any
+    tinker-cookbook ``rl_train.Config`` field; ``rollout`` overrides the
+    sampler pool, which keeps one warm replica per prompt in the batch.
     """
     # tinker-cookbook comes with modal-dojo[spindle], which this package doesn't require.
     from tinker_cookbook.rl.train import Config

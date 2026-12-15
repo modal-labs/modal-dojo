@@ -34,8 +34,7 @@ class SpindleRecipe:
     ``parameterization="full"`` trains every weight on a full-parameter
     backend instead of a LoRA one, and ignores the config's ``lora_rank``.
     ``rollout`` sizes a full-parameter run's sampler pool (``min_containers``,
-    ``max_containers``, ``scaledown_window``); synchronous RL keeps replicas
-    warm with ``min_containers``.
+    ``max_containers``, ``scaledown_window``).
     Provisioning requires the ``spindle-deploy`` extra and Python 3.12.
     Checkpoints stay on the server. The config's ``log_path`` is
     replaced by the run's directory on the ``spindle-checkpoints`` volume, from
