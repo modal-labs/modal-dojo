@@ -64,6 +64,7 @@ Repo: https://github.com/modal-labs/modal-dojo
 - [Beam_1_0_501B_A23B](https://dojo.modal.dev/reference/beam_1_0_501b_a23b)
 - [Beam_1_0_501B_A23B_LoRA](https://dojo.modal.dev/reference/beam_1_0_501b_a23b_lora)
 - [DeepSeek_V4_1_Flash](https://dojo.modal.dev/reference/deepseek_v4_1_flash)
+- [DeepSeek_V4_1_Flash_1214_LoRA](https://dojo.modal.dev/reference/deepseek_v4_1_flash_1214_lora)
 - [DeepSeek_V4_1_Flash_LoRA](https://dojo.modal.dev/reference/deepseek_v4_1_flash_lora)
 - [Gemma4_26B_A4B](https://dojo.modal.dev/reference/gemma4_26b_a4b)
 - [GLM_4_7](https://dojo.modal.dev/reference/glm_4_7)

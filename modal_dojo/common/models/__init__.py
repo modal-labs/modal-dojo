@@ -10,7 +10,11 @@ from .base import (
     parse_inkling_response,
     parse_qwen3_6_response,
 )
-from .deepseek_v41_flash import DeepSeek_V4_1_Flash, DeepSeek_V4_1_Flash_LoRA
+from .deepseek_v41_flash import (
+    DeepSeek_V4_1_Flash,
+    DeepSeek_V4_1_Flash_1214_LoRA,
+    DeepSeek_V4_1_Flash_LoRA,
+)
 from .gemma4_26b_a4b import Gemma4_26B_A4B
 from .glm_4_7 import GLM_4_7
 from .glm_5_3_flash import GLM_5_3_Flash, GLM_5_3_Flash_LoRA
@@ -44,6 +48,7 @@ __all__ = [
     "ParsedResponse",
     "DeepSeek_V4_1_Flash",
     "DeepSeek_V4_1_Flash_LoRA",
+    "DeepSeek_V4_1_Flash_1214_LoRA",
     "Gemma4_26B_A4B",
     "GLM_4_7",
     "GLM_5_3_Flash",
