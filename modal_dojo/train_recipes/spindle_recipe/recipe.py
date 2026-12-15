@@ -112,8 +112,23 @@ class SpindleRecipe:
                 raise DojoConfigError(f"{name} must be a positive integer.")
         if parameterization not in ("lora", "full"):
             raise DojoConfigError("parameterization must be 'lora' or 'full'.")
-        if rollout is not None and parameterization != "full":
-            raise DojoConfigError("rollout applies only to parameterization='full'.")
+        if rollout is not None:
+            if parameterization != "full":
+                raise DojoConfigError(
+                    "rollout applies only to parameterization='full'."
+                )
+            if not set(rollout) <= {
+                "min_containers",
+                "max_containers",
+                "scaledown_window",
+            }:
+                raise DojoConfigError(
+                    "rollout takes min_containers, max_containers and scaledown_window."
+                )
+            if any(type(value) is not int or value < 0 for value in rollout.values()):
+                raise DojoConfigError("rollout values must be non-negative integers.")
+            if rollout.get("min_containers", 0) > rollout.get("max_containers", 2**31):
+                raise DojoConfigError("rollout min_containers exceeds max_containers.")
         if (
             context_length is not None
             and config is not None
