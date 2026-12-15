@@ -36,14 +36,14 @@ spindle = [
 ]
 spindle-deploy = [
     "modal-dojo[spindle]",
-    "modal-spindle==0.1.8; python_version == '3.12'",
+    "modal-spindle==0.1.14; python_version == '3.12'",
 ]
 
 [tool.uv]
 exclude-dependencies = ["orjson"]
 
 [tool.uv.sources]
-modal-spindle = { git = "https://github.com/modal-projects/spindle.git", rev = "d23774980fb804eeca378930d19adcaede67c2f0" }
+modal-spindle = { git = "https://github.com/modal-projects/spindle.git", rev = "391deff8c07a0a147c2ad06d278eeb62c1903286" }
 
 [build-system]
 requires = ["hatchling"]

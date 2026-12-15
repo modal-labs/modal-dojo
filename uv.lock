@@ -1824,7 +1824,7 @@ requires-dist = [
     { name = "meteorjson", extras = ["orjson"], marker = "extra == 'spindle'", specifier = "~=3.13.0" },
     { name = "modal", specifier = "==1.7.0" },
     { name = "modal-dojo", extras = ["spindle"], marker = "extra == 'spindle-deploy'" },
-    { name = "modal-spindle", marker = "python_full_version == '3.12.*' and extra == 'spindle-deploy'", git = "https://github.com/modal-projects/spindle.git?rev=d23774980fb804eeca378930d19adcaede67c2f0" },
+    { name = "modal-spindle", marker = "python_full_version == '3.12.*' and extra == 'spindle-deploy'", git = "https://github.com/modal-projects/spindle.git?rev=391deff8c07a0a147c2ad06d278eeb62c1903286" },
     { name = "packaging", specifier = "~=26.3" },
     { name = "pydantic", specifier = "~=2.14.1" },
     { name = "randomname", specifier = "~=0.2.1" },
@@ -1857,8 +1857,8 @@ docs = [
 
 [[package]]
 name = "modal-spindle"
-version = "0.1.8"
-source = { git = "https://github.com/modal-projects/spindle.git?rev=d23774980fb804eeca378930d19adcaede67c2f0#d23774980fb804eeca378930d19adcaede67c2f0" }
+version = "0.1.14"
+source = { git = "https://github.com/modal-projects/spindle.git?rev=391deff8c07a0a147c2ad06d278eeb62c1903286#391deff8c07a0a147c2ad06d278eeb62c1903286" }
 dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
