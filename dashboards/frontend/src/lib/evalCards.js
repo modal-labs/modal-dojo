@@ -30,3 +30,13 @@ export function evalCardSeries(records) {
   }
   return [...series].map(([name, data]) => ({ name, data: data.sort((a, b) => a.x - b.x) }));
 }
+
+// `evalCardSeries` on the reward chart's axis: a checkpoint saved after `step`
+// steps is the one after rollout `step - 1`, so each point moves there, keeping
+// its `step`.
+export function evalCardSeriesByRollout(records) {
+  return evalCardSeries(records).map(({ name, data }) => ({
+    name,
+    data: data.map((point) => ({ ...point, x: point.x - 1, step: point.x })),
+  }));
+}

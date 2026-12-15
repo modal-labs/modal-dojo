@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { evalCardSeries } from "./evalCards.js";
+import { evalCardSeries, evalCardSeriesByRollout } from "./evalCards.js";
 
 test("evalCardSeries charts each card's value by step, with one standard error either side", () => {
   const records = [
@@ -30,4 +30,11 @@ test("evalCardSeries skips records and cards it can't chart", () => {
   ];
   assert.deepEqual(evalCardSeries(records), []);
   assert.deepEqual(evalCardSeries(undefined), []);
+});
+
+test("evalCardSeriesByRollout puts each step's value at the rollout its checkpoint was saved after", () => {
+  const records = [{ step: 2, cards: { score: { value: 0.5 } } }];
+  assert.deepEqual(evalCardSeriesByRollout(records), [
+    { name: "score", data: [{ x: 1, y: 0.5, step: 2 }] },
+  ]);
 });
