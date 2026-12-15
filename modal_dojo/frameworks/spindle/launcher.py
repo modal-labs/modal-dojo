@@ -81,7 +81,12 @@ def check_server(
 
 @contextmanager
 def routed_clients(
-    base_url: str, model_name: str, deployment: str | None, *, full: bool = False
+    base_url: str,
+    model_name: str,
+    deployment: str | None,
+    *,
+    full: bool = False,
+    rollout: dict[str, int] | None = None,
 ):
     """Route SDK model creation without changing Cookbook's tokenizer model."""
     import tinker
@@ -132,6 +137,7 @@ def routed_clients(
                     self,
                     self._route(base_model),
                     user_metadata=kwargs.get("user_metadata"),
+                    rollout=rollout,
                 )
                 executor.shutdown(wait=False)
                 return BackcompatTrainingClientFuture(AwaitableConcurrentFuture(future))
@@ -145,6 +151,7 @@ def routed_clients(
                     self,
                     self._route(base_model),
                     user_metadata=kwargs.get("user_metadata"),
+                    rollout=rollout,
                 )
             return await super().create_lora_training_client_async(
                 self._route(base_model), *args, **kwargs
@@ -202,6 +209,7 @@ async def run_program(
             program.model_name,
             server.get("spindle_deployment"),
             full=requirements.parameterization == "full",
+            rollout=requirements.rollout,
         ) as client_type:
             with client_type(api_key=api_key) as client:
                 await program.run(client, TinkerContext(run, log_dir))

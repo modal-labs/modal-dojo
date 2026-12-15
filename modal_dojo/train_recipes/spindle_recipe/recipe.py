@@ -33,6 +33,9 @@ class SpindleRecipe:
     total sequence capacity; GPU overrides constrain the backend selection.
     ``parameterization="full"`` trains every weight on a full-parameter
     backend instead of a LoRA one, and ignores the config's ``lora_rank``.
+    ``rollout`` sizes a full-parameter run's sampler pool (``min_containers``,
+    ``max_containers``, ``scaledown_window``); synchronous RL keeps replicas
+    warm with ``min_containers``.
     Provisioning requires the ``spindle-deploy`` extra and Python 3.12.
     Checkpoints stay on the server. The config's ``log_path`` is
     replaced by the run's directory on the ``spindle-checkpoints`` volume, from
@@ -50,6 +53,7 @@ class SpindleRecipe:
         api_key: str | None = None,
         context_length: int | None = None,
         parameterization: Literal["lora", "full"] = "lora",
+        rollout: dict[str, int] | None = None,
         trainer_gpu: str | None = None,
         trainer_gpus_per_node: int | None = None,
         trainer_nodes: int | None = None,
@@ -109,6 +113,8 @@ class SpindleRecipe:
                 raise DojoConfigError(f"{name} must be a positive integer.")
         if parameterization not in ("lora", "full"):
             raise DojoConfigError("parameterization must be 'lora' or 'full'.")
+        if rollout is not None and parameterization != "full":
+            raise DojoConfigError("rollout applies only to parameterization='full'.")
         if (
             context_length is not None
             and config is not None
@@ -134,6 +140,7 @@ class SpindleRecipe:
             context_length,
             overrides,
             parameterization,
+            rollout,
         )
         self.base_url = base_url
         self.detach = detach
