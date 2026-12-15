@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import time
+from typing import Literal
 
 import httpx
 
@@ -35,12 +36,13 @@ class Requirements:
     lora_rank: int
     context_length: int | None = None
     overrides: dict = field(default_factory=dict)
+    parameterization: Literal["lora", "full"] = "lora"
 
     def fits(self, row: dict) -> bool:
         context = row["max_context_length"]
         return (
             row["base_model"] == self.model_name
-            and row["parameterization"] == "lora"
+            and row["parameterization"] == self.parameterization
             and context > self.max_tokens
             and context >= (self.context_length or 0)
         )
@@ -78,8 +80,9 @@ def select_config(requirements: Requirements):
         )
     ]
     if not candidates:
+        kind = "LoRA" if requirements.parameterization == "lora" else "full-parameter"
         raise DojoConfigError(
-            f"No bundled Spindle LoRA config supports {requirements.model_name!r} "
+            f"No bundled Spindle {kind} config supports {requirements.model_name!r} "
             f"with context_length={requirements.context_length!r} and "
             f"max_tokens={requirements.max_tokens}. Deploy a supported custom "
             "config with Spindle, then provide its server URL and key."

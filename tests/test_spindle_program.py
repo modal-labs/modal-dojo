@@ -1,5 +1,6 @@
 """Custom Tinker programs through SpindleRecipe."""
 
+import sys
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -104,3 +105,44 @@ def test_custom_program_uses_backend_requirements_and_no_implicit_retries(monkey
 
     with pytest.raises(DojoConfigError, match="async method"):
         SpindleRecipe(SynchronousProgram())
+
+
+def test_full_parameterization_selects_full_backends_and_creates_full_clients(
+    monkeypatch,
+):
+    pytest.importorskip("tinker_cookbook")
+    from modal_dojo import SpindleRecipe
+    from modal_dojo.frameworks.spindle.launcher import routed_clients
+
+    class Program:
+        model_name = MODEL
+
+        async def run(self, client, ctx):
+            pass
+
+    requirements = SpindleRecipe(
+        Program(), context_length=65536, parameterization="full"
+    ).requirements
+    row = {"base_model": MODEL, "max_context_length": 65536}
+    assert requirements.fits({**row, "parameterization": "full"})
+    assert not requirements.fits({**row, "parameterization": "lora"})
+    with pytest.raises(DojoConfigError, match="parameterization"):
+        SpindleRecipe(Program(), parameterization="qlora")
+
+    created = []
+    monkeypatch.setitem(
+        sys.modules,
+        "spindle.client",
+        SimpleNamespace(
+            create_full_training_client=lambda service, model, **kwargs: created.append(
+                (model, kwargs)
+            ),
+            create_full_training_client_async=None,
+        ),
+    )
+    base_url = "https://example.modal.run"
+    with routed_clients(base_url, MODEL, "qwen-full", full=True) as client_type:
+        service = client_type.__new__(client_type)
+        service._dojo_route = "qwen-full"
+        service.create_lora_training_client(MODEL, rank=32, user_metadata={"a": "b"})
+    assert created == [("qwen-full", {"user_metadata": {"a": "b"}})]
