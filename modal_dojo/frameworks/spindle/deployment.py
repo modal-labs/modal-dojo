@@ -37,6 +37,7 @@ class Requirements:
     context_length: int | None = None
     overrides: dict = field(default_factory=dict)
     parameterization: Literal["lora", "full"] = "lora"
+    rollout: dict[str, int] | None = None
 
     def fits(self, row: dict) -> bool:
         context = row["max_context_length"]

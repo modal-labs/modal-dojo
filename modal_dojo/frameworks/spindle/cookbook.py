@@ -24,7 +24,7 @@ _PHASE_FUNCTIONS = {
     SpindleStatus.DO_GROUP_ROLLOUT_AND_FILTER_CONSTANT_REWARD: (
         "do_group_rollout_and_filter_constant_reward"
     ),
-    SpindleStatus.TRAIN_STEP: "train_step",
+    SpindleStatus.TRAIN_STEP: "do_train_step_and_get_sampling_client",
     SpindleStatus.SAVE_CHECKPOINT_AND_GET_SAMPLING_CLIENT: (
         "save_checkpoint_and_get_sampling_client"
     ),

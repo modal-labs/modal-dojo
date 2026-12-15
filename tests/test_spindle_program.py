@@ -1,6 +1,7 @@
 """Custom Tinker programs through SpindleRecipe."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import sys
 import tomllib
 from pathlib import Path
@@ -113,6 +114,7 @@ def test_full_parameterization_selects_full_backends_and_creates_full_clients(
 ):
     pytest.importorskip("tinker_cookbook")
     import tinker
+    from tinker.lib.public_interfaces.api_future import AwaitableConcurrentFuture
 
     from modal_dojo import SpindleRecipe
     from modal_dojo.frameworks.spindle.launcher import routed_clients
@@ -134,6 +136,7 @@ def test_full_parameterization_selects_full_backends_and_creates_full_clients(
 
     async def create_full(service, model, **kwargs):
         created.append(("full", model, kwargs))
+        return "client"
 
     async def create_lora(self, model, *args, **kwargs):
         created.append(("lora", model, kwargs))
@@ -142,7 +145,6 @@ def test_full_parameterization_selects_full_backends_and_creates_full_clients(
         sys.modules,
         "spindle.client",
         SimpleNamespace(
-            create_full_training_client=None,
             create_full_training_client_async=create_full,
         ),
     )
@@ -150,16 +152,58 @@ def test_full_parameterization_selects_full_backends_and_creates_full_clients(
         tinker.ServiceClient, "create_lora_training_client_async", create_lora
     )
     base_url = "https://example.modal.run"
-    with routed_clients(base_url, MODEL, "qwen-full", full=True) as client_type:
+    rollout = {"min_containers": 2}
+    with routed_clients(
+        base_url, MODEL, "qwen-full", full=True, rollout=rollout
+    ) as client_type:
         service = client_type.__new__(client_type)
         service._dojo_route = "qwen-full"
+        holder = SimpleNamespace(
+            run_coroutine_threadsafe=lambda coro: AwaitableConcurrentFuture(
+                ThreadPoolExecutor(1).submit(asyncio.run, coro)
+            )
+        )
+        service._get_session_holder = lambda: holder
         asyncio.run(
             service.create_lora_training_client_async(
                 MODEL, rank=32, user_metadata={"a": "b"}
             )
         )
         asyncio.run(service.create_lora_training_client_async("other/model", rank=8))
+
+        assert service.create_lora_training_client(MODEL, rank=32).result() == "client"
     assert created == [
-        ("full", "qwen-full", {"user_metadata": {"a": "b"}}),
+        ("full", "qwen-full", {"user_metadata": {"a": "b"}, "rollout": rollout}),
         ("lora", "other/model", {"rank": 8}),
+        ("full", "qwen-full", {"user_metadata": None, "rollout": rollout}),
     ]
+
+
+@pytest.mark.parametrize(
+    "rollout",
+    [{"min": 1}, {"min_containers": True}, {"min_containers": 3, "max_containers": 2}],
+)
+def test_rollout_is_checked_before_launch(rollout):
+    pytest.importorskip("tinker_cookbook")
+    from modal_dojo import SpindleRecipe
+
+    class Program:
+        model_name = MODEL
+
+        async def run(self, client, ctx):
+            pass
+
+    with pytest.raises(DojoConfigError, match="rollout"):
+        SpindleRecipe(Program(), parameterization="full", rollout=rollout)
+
+
+def test_phases_are_functions_the_sync_loop_calls():
+    pytest.importorskip("tinker_cookbook")
+    import inspect
+
+    from tinker_cookbook.rl import train as rl_train
+
+    from modal_dojo.frameworks.spindle.cookbook import _PHASE_FUNCTIONS
+
+    loop = inspect.getsource(rl_train.do_sync_training)
+    assert all(f"{name}(" in loop for name in _PHASE_FUNCTIONS.values())

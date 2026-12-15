@@ -80,16 +80,21 @@ def check_server(
 
 @contextmanager
 def routed_clients(
-    base_url: str, model_name: str, deployment: str | None, *, full: bool = False
+    base_url: str,
+    model_name: str,
+    deployment: str | None,
+    *,
+    full: bool = False,
+    rollout: dict[str, int] | None = None,
 ):
     """Route SDK model creation without changing Cookbook's tokenizer model."""
     import tinker
 
     if full:
         # modal-spindle is in the driver image, not the spindle extra.
-        from spindle.client import (
-            create_full_training_client,
-            create_full_training_client_async,
+        from spindle.client import create_full_training_client_async
+        from tinker.lib.public_interfaces.backcompat_training_client_future import (
+            BackcompatTrainingClientFuture,
         )
 
     original = tinker.ServiceClient
@@ -120,10 +125,15 @@ def routed_clients(
 
         def create_lora_training_client(self, base_model, *args, **kwargs):
             if self._full(base_model):
-                return create_full_training_client(
-                    self,
-                    self._route(base_model),
-                    user_metadata=kwargs.get("user_metadata"),
+                return BackcompatTrainingClientFuture(
+                    self.holder.run_coroutine_threadsafe(
+                        create_full_training_client_async(
+                            self,
+                            self._route(base_model),
+                            user_metadata=kwargs.get("user_metadata"),
+                            rollout=rollout,
+                        )
+                    )
                 )
             return super().create_lora_training_client(
                 self._route(base_model), *args, **kwargs
@@ -135,6 +145,7 @@ def routed_clients(
                     self,
                     self._route(base_model),
                     user_metadata=kwargs.get("user_metadata"),
+                    rollout=rollout,
                 )
             return await super().create_lora_training_client_async(
                 self._route(base_model), *args, **kwargs
@@ -192,6 +203,7 @@ async def run_program(
             program.model_name,
             server.get("spindle_deployment"),
             full=requirements.parameterization == "full",
+            rollout=requirements.rollout,
         ) as client_type:
             with client_type(api_key=api_key) as client:
                 await program.run(client, TinkerContext(run, log_dir))
