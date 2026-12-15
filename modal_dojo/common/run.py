@@ -273,6 +273,20 @@ class TrainingRun(BaseModel):
             *location, training_run_id=self.training_run_id, app_name=self.app_name
         )
 
+    def evaluations(self) -> list[dict[str, Any]]:
+        """The runs of the eval ``TrainConfig.eval`` submitted for this run's checkpoints, oldest first.
+
+        Each record has the ``checkpoint`` name, its ``step``, the ``eval_id``,
+        the Modal Evals ``job_id``, and the job's current ``status`` and its
+        report's ``cards``, plus ``error`` when they couldn't be read. Reading
+        them needs the modal-evals SDK.
+        """
+        from modal_dojo.common.checkpoint_evals import METADATA_KEY, current
+
+        self._reload()
+        records = (self.metadata or {}).get(METADATA_KEY)
+        return current(records) if isinstance(records, list) else []
+
     def latest_checkpoint(self) -> "Checkpoint | None":
         checkpoints = self.checkpoints()
         return checkpoints[-1] if checkpoints else None
