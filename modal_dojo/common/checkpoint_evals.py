@@ -23,6 +23,8 @@ from modal_dojo.common.torch_dist_checkpoint import parse_torch_dist_iteration
 from modal_dojo.utils.metadata import MetadataStore, vol_get, vol_put
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from modal_dojo.common.checkpoint import Checkpoint
     from modal_dojo.common.deployment import CustomDeployment
     from modal_dojo.common.run import TrainingRun
@@ -33,6 +35,9 @@ METADATA_KEY = "modal_evals"
 SERVING_DICT = "modal-dojo-checkpoint-evals"
 # After this long, a claim to serve a checkpoint is presumed lost.
 SERVE_CLAIM_TIMEOUT_S = 2 * 60 * 60
+# How long a checkpoint's server may take to start. A large model can take longer than
+# Modal's default to load and capture its CUDA graphs, and no one waits on it interactively.
+SERVER_STARTUP_TIMEOUT_S = 60 * 60
 
 
 # TODO: add to the API reference once Modal Evals is public.
@@ -304,12 +309,16 @@ def with_saved_results(records: list[Any], saved: Any) -> list[Any]:
 
 
 def _saved_checkpoint(
-    training_run_id: str, step: int, poll_seconds: float
+    training_run_id: str,
+    step: int,
+    poll_seconds: float,
+    heartbeat: Callable[[], None],
 ) -> tuple[TrainingRun, Checkpoint]:
-    """The run and its checkpoint at ``step``, once saved."""
+    """The run and its checkpoint at ``step``, once saved, calling ``heartbeat`` on each poll."""
     from modal_dojo.common.run import TrainingRun
 
     while True:
+        heartbeat()
         run = TrainingRun.from_id(training_run_id)
         # Read before listing, so a checkpoint saved as the run ends still counts.
         ended = run.done()
@@ -341,25 +350,35 @@ def serve_checkpoint(
         raise RuntimeError(
             f"Training run {training_run_id} wasn't launched with TrainConfig.eval in this environment"
         )
-    run, checkpoint = _saved_checkpoint(training_run_id, step, poll_seconds)
     key = f"{training_run_id}/{step}"
     while True:
         if serving.put(key, {"claimed_at": time.time()}, skip_if_exists=True):
             try:
+                # Only the claimant watches for the checkpoint, so a run's many cases don't all list its Volume.
+                run, checkpoint = _saved_checkpoint(
+                    training_run_id,
+                    step,
+                    poll_seconds,
+                    heartbeat=lambda: serving.put(key, {"claimed_at": time.time()}),
+                )
+                recipe = settings["recipe"] or (
+                    SglangRecipe.from_training_run(
+                        run, startup_timeout=SERVER_STARTUP_TIMEOUT_S
+                    )
+                    if run.image_id
+                    else SglangRecipe(startup_timeout=SERVER_STARTUP_TIMEOUT_S)
+                )
                 deployment = CustomDeployment.launch(
                     settings["model"],
                     checkpoint,
-                    recipe=settings["recipe"]
-                    or (
-                        SglangRecipe.from_training_run(run)
-                        if run.image_id
-                        else SglangRecipe()
-                    ),
+                    recipe=recipe,
                     # One App per checkpoint, so none replaces another.
                     app_name=f"eval-{training_run_id}-{step}",
                     unauthenticated=settings["unauthenticated"],
+                    # The eval's runner can't name the adapter in its requests.
+                    adapter_by_default=True,
                 )
-                deployment.wait_until_ready()
+                deployment.wait_until_ready(timeout=recipe.startup_timeout)
             except BaseException:
                 serving.pop(key, None)
                 raise

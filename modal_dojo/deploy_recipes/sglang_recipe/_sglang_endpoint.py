@@ -33,25 +33,44 @@ def server_arg_names(server_args_cls: Any) -> set[str]:
     dataclass in some SGLang builds and a msgspec ``Struct`` in others, but
     every build registers its flags through ``ServerArgs.add_cli_args``.
     """
+    return {action.dest for action in _server_arg_actions(server_args_cls)}
+
+
+def negatable_server_arg_names(server_args_cls: Any) -> set[str]:
+    """Argument names that also take a ``--no-`` flag, such as ``--no-enable-decoder-swa-bounded-replay``."""
+    return {
+        action.dest
+        for action in _server_arg_actions(server_args_cls)
+        if any(option.startswith("--no-") for option in action.option_strings)
+    }
+
+
+def _server_arg_actions(server_args_cls: Any) -> list[Any]:
     import argparse
 
     parser = argparse.ArgumentParser(add_help=False)
     server_args_cls.add_cli_args(parser)
-    return {action.dest for action in parser._actions}
+    return parser._actions
 
 
 def rollout_server_flags(
-    rollout_args: Mapping[str, Any], accepted: Collection[str]
+    rollout_args: Mapping[str, Any],
+    accepted: Collection[str],
+    negatable: Collection[str] = (),
 ) -> dict[str, str | list[str]]:
     """Launch flags for the ``ServerArgs`` values whose field names are ``accepted``.
 
     A training run's rollout settings include trainer-only names; the caller
     passes the running SGLang's ``ServerArgs`` field names so those drop out.
-    ``True`` becomes a bare flag, ``False`` and ``None`` are omitted, lists
-    become one argument per item, and dicts become JSON.
+    ``True`` becomes a bare flag, ``False`` becomes ``--no-<flag>`` for the
+    ``negatable`` names and is otherwise omitted, as is ``None``, lists become
+    one argument per item, and dicts become JSON.
     """
     flags: dict[str, str | list[str]] = {}
     for name, value in rollout_args.items():
+        if name in negatable and value is False:
+            flags["--no-" + name.replace("_", "-")] = ""
+            continue
         if name not in accepted or value is None or value is False:
             continue
         flag = "--" + name.replace("_", "-")
@@ -70,9 +89,10 @@ def merge_rollout_server_args(
     server_args: Mapping[str, str | list[str]],
     rollout_args: Mapping[str, Any],
     accepted: Collection[str],
+    negatable: Collection[str] = (),
 ) -> tuple[dict[str, str | list[str]], list[str]]:
     """``server_args`` over the accepted rollout settings, and the names dropped."""
-    merged = {**rollout_server_flags(rollout_args, accepted), **server_args}
+    merged = {**rollout_server_flags(rollout_args, accepted, negatable), **server_args}
     return merged, sorted(set(rollout_args) - set(accepted))
 
 

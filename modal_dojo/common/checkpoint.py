@@ -160,6 +160,24 @@ def _is_complete_lora_adapter(
     return beam_checkpoint.adapter_files_complete(manifest, sizes_on_disk)
 
 
+def _is_committed_peft_adapter(
+    children: set[str], committed: bool, sizes_on_disk: dict[str, int]
+) -> bool:
+    """Whether an ``iter_*`` directory holds Miles' adapter-volume save: ``adapter``,
+    a symlink Miles creates only once the save is complete, to a ``.adapter.<id>``
+    directory with a PEFT export."""
+    if not committed:
+        return False
+    return any(
+        all(
+            sizes_on_disk.get(f"{child}/{name}", 0) > 0
+            for name in ("adapter_config.json", "adapter_model.safetensors")
+        )
+        for child in children
+        if child.startswith(f".{_LORA_ADAPTER_DIR}.")
+    )
+
+
 def _list_checkpoints(
     checkpoint_dir: str,
     checkpoints_volume_name: str,
@@ -183,6 +201,10 @@ def _list_checkpoints(
             return entry_type_name.upper() == "DIRECTORY"
         return False
 
+    def _is_symlink_entry(entry: object) -> bool:
+        entry_type_name = getattr(getattr(entry, "type", None), "name", "")
+        return isinstance(entry_type_name, str) and entry_type_name.upper() == "SYMLINK"
+
     checkpoint_dir = checkpoint_dir.rstrip("/")
     if checkpoint_dir == "" or not checkpoints_volume_name:
         return []
@@ -200,12 +222,16 @@ def _list_checkpoints(
     child_names: dict[str, set[str]] = {}
     # File sizes by path under each top-level directory, for LoRA completion checks.
     file_sizes: dict[str, dict[str, int]] = {}
+    # Top-level directories whose ``adapter`` is a symlink: Miles' committed adapter saves.
+    committed_adapters: set[str] = set()
     for entry in entries:
         parts = entry.path.removeprefix(prefix).split("/")
         if len(parts) == 1:
             top_level.append(entry)
         elif len(parts) == 2:
             child_names.setdefault(parts[0], set()).add(parts[1])
+            if parts[1] == _LORA_ADAPTER_DIR and _is_symlink_entry(entry):
+                committed_adapters.add(parts[0])
         if len(parts) > 1 and not _is_dir_entry(entry):
             file_sizes.setdefault(parts[0], {})["/".join(parts[1:])] = int(
                 getattr(entry, "size", 0) or 0
@@ -226,14 +252,20 @@ def _list_checkpoints(
         if not name.startswith("iter_") or name.endswith("_hf"):
             continue
         iteration = parse_torch_dist_iteration(name)
-        if (
+        children = child_names.get(name, set())
+        if _is_committed_peft_adapter(
+            children, name in committed_adapters, file_sizes.get(name, {})
+        ):
+            # Its symlink marks the save complete, and Miles writes no tracker for it.
+            checkpoint_type = CheckpointType.peft
+            path = posixpath.join(checkpoint_dir, name, _LORA_ADAPTER_DIR)
+        elif (
             tracker_iteration is None
             or iteration is None
             or iteration > tracker_iteration
         ):
             continue
-        children = child_names.get(name, set())
-        if is_complete_torch_dist_checkpoint(children):
+        elif is_complete_torch_dist_checkpoint(children):
             checkpoint_type = CheckpointType.megatron
             path = posixpath.join(checkpoint_dir, name)
         elif _is_complete_lora_adapter(
