@@ -173,6 +173,9 @@ _PATCH_SGLANG_TRTLLM_MOE_REPACK_B64 = encode_patch(
 _PATCH_PACKED_WEIGHT_BROADCAST_B64 = encode_patch(
     "patch_packed_weight_broadcast", _SLIME_PATCHES
 )
+_PATCH_TE_FLASH_ATTENTION_SM103_B64 = encode_patch(
+    "patch_te_flash_attention_sm103", _SLIME_PATCHES
+)
 
 # Patches targeting /root/slime* — a git overlay replaces that directory, so
 # these are skipped in the base image when an overlay is configured and applied
@@ -200,6 +203,7 @@ _SLIME_EXTERNAL_PATCHES_B64 = (
     _PATCH_DIST_CKPT_QUANTIZED_B64,
     _PATCH_DIST_CKPT_NOFORK_B64,
     _PATCH_SGLANG_TRTLLM_MOE_REPACK_B64,
+    _PATCH_TE_FLASH_ATTENTION_SM103_B64,
 )
 
 
