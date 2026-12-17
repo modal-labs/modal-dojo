@@ -494,6 +494,9 @@ def _framework_progress(metadata: JsonDict) -> FrameworkProgress | None:
                 _integer(progress.get("current")),
                 rollout_id + 1 if rollout_id is not None else 0,
             )
+        if control.get("stop_reason") == "budget":
+            # The Budget ended training first; the target was never reached.
+            target = min(target, _integer(control.get("completed_steps")) or target)
         progress = {
             **progress,
             "total": target,

@@ -915,9 +915,35 @@ def _control_run(run_id: str):
         ) from exc
 
 
+# The trainer reads its stop target once per rollout step, which can take many
+# minutes; waiting is opt-in and bounded.
+_ACK_POLL_SECONDS = 10.0
+
+
+def _await_acknowledgment(run, request, *, timeout: float):
+    """Poll until the trainer acts on ``request``; return the final status."""
+    deadline = time.monotonic() + timeout
+    while True:
+        status = run.control_status()
+        if status.requested != request or status.request_status != "pending":
+            return status
+        if time.monotonic() >= deadline:
+            return status
+        time.sleep(min(_ACK_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+
+
 @run_group.command(
     "set-steps",
-    help="Set a running job's final rollout step, shortening or lengthening it. Uses Modal credentials.",
+    help=(
+        "Set a running job's final rollout step, shortening or lengthening it. "
+        "The trainer applies it at its next step boundary; pass --wait to block "
+        "until it acknowledges. Uses Modal credentials."
+    ),
+    epilog=(
+        "Examples:\n"
+        "  modal-dojo run set-steps brave-falcon-3fa8 --at-step 40\n"
+        "  modal-dojo run set-steps brave-falcon-3fa8 --at-step 40 --wait"
+    ),
 )
 @click.argument("run_id")
 @click.option(
@@ -926,21 +952,89 @@ def _control_run(run_id: str):
     required=True,
     help="Absolute one-based rollout step; can shorten or lengthen the run. Preserves the LR schedule.",
 )
+@click.option(
+    "--wait",
+    is_flag=True,
+    default=False,
+    help="Wait for the trainer to acknowledge or reject the target.",
+)
+@click.option(
+    "--timeout",
+    type=click.FloatRange(min=0),
+    default=3600.0,
+    show_default=True,
+    help="Seconds to wait with --wait.",
+)
 @json_option
-def set_steps_command(*, run_id: str, at_step: int, json_output: bool) -> None:
+def set_steps_command(
+    *, run_id: str, at_step: int, wait: bool, timeout: float, json_output: bool
+) -> None:
+    run = _control_run(run_id)
     try:
-        request = _control_run(run_id).set_steps(at_step)
+        request = run.set_steps(at_step)
     except ValueError as exc:
         raise CLIError(
             str(exc), error="stop_request_rejected", exit_code=ExitCode.USAGE
         ) from exc
-    if json_output:
-        print_json(
-            {"run_id": run_id, "status": "submitted", **request.model_dump(mode="json")}
+    if not wait:
+        if json_output:
+            print_json(
+                {
+                    "run_id": run_id,
+                    "status": "submitted",
+                    **request.model_dump(mode="json"),
+                }
+            )
+        else:
+            print_renderable(
+                Text(
+                    f"Submitted final step {at_step}. The trainer applies it at its "
+                    "next step boundary; rerun with --wait to confirm, or check the "
+                    f"total steps in `modal-dojo run get {run_id}`."
+                )
+            )
+        return
+
+    control = _await_acknowledgment(run, request, timeout=timeout)
+    observed = control.observed
+    status = "superseded" if control.requested != request else control.request_status
+    details = {
+        "run_id": run_id,
+        "status": status,
+        **request.model_dump(mode="json"),
+        "completed_steps": observed.completed_steps if observed else None,
+        "phase": observed.phase if observed else None,
+        "stop_reason": observed.stop_reason if observed else None,
+    }
+    if status == "pending":
+        raise CLIError(
+            f"The trainer has not acknowledged final step {at_step} after "
+            f"{timeout:g}s; the request stays submitted.",
+            error="stop_request_pending",
+            exit_code=ExitCode.BACKEND,
+            **details,
         )
+    if status in {"superseded", "not_applied"}:
+        if status == "superseded":
+            reason = "a newer target replaced it"
+        elif observed and observed.stop_reason == "budget":
+            reason = "the run's Budget ended training first"
+        else:
+            reason = f"the trainer was already {observed.phase if observed else 'gone'}"
+        raise CLIError(
+            f"Final step {at_step} was not applied: {reason}.",
+            error="stop_request_not_applied",
+            exit_code=ExitCode.ERROR,
+            **details,
+        )
+    if json_output:
+        print_json(details)
     else:
         print_renderable(
-            Text(f"Requested final step {at_step}. Awaiting trainer acknowledgment.")
+            Text(
+                f"Trainer acknowledged final step {at_step} "
+                f"({status} after step {details['completed_steps']})."
+            )
         )
 
 

@@ -446,8 +446,10 @@ class TrainingRun(BaseModel):
         revised beyond the original horizon until stopping begins. The existing
         learning-rate schedule is preserved; launch-time Budget limits still apply.
         This returns a submission receipt; use ``control_status()`` to check acknowledgment.
-        A target already passed stops after the current training update. The
-        training driver must have started with dynamic stopping support.
+        A target already passed stops after the current training update.
+        Actor-critic targets must fall after the critic-only steps, so the
+        final checkpoint includes the actor. The training driver must have
+        started with dynamic stopping support.
         """
         from modal_dojo.common.run_control import request_stop
 

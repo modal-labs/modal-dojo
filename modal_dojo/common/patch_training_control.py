@@ -1,8 +1,14 @@
 """Install shared cooperative stopping in Slime/Miles training entrypoints.
 
 This build-time script uses the AST to identify the loop and native save block.
-It runs after source overlays and reporting patches. Unknown loop/save layouts
-fail the build instead of advertising a stop capability that does nothing.
+It runs after source overlays, reporting patches, and the budget patch. Unknown
+loop/save layouts fail the build instead of advertising a stop capability that
+does nothing.
+
+With a Budget, the budget patch's per-rollout decision is passed to the
+controller, so one controller decides every early stop: a spent Budget starts no
+speculative generation, drains any in flight, and is acknowledged as a budget
+stop rather than as the completion of a pending target.
 """
 
 from __future__ import annotations
@@ -13,6 +19,9 @@ from pathlib import Path
 import sys
 
 MARKER = "PATCHED_MODAL_DOJO_TRAINING_CONTROL_V2"
+# budget_stop_patch.MARKER; this script runs standalone, without modal_dojo.
+BUDGET_MARKER = "PATCHED_MODAL_DOJO_BUDGET_STOP"
+BUDGET_DECISION = "_md_final = _md_budget_final(args, rollout_id)"
 
 
 def _statements(source: str) -> list[ast.stmt]:
@@ -129,6 +138,9 @@ def patch_source(source: str) -> str:
     ).body
 
     # Force the existing save path, including critic/data state and volume commits.
+    # Actor-critic loops save the actor only once it trains (after
+    # num_critic_only_steps); the controller's min_steps keeps requested stops
+    # past that point, so a requested stop always saves the actor.
     save.test = ast.BoolOp(
         op=ast.Or(),
         values=[ast.parse("_dojo_control.stopping", mode="eval").body, save.test],
@@ -158,7 +170,20 @@ def patch_source(source: str) -> str:
     if force_count == 0:
         raise ValueError("Native checkpoint path has no force_sync support")
 
-    boundary = call("check", "rollout_id + 1")
+    budget = BUDGET_MARKER in source
+    if budget:
+        decisions = [
+            node
+            for node in save_body[: save_body.index(save)]
+            if ast.unparse(node) == BUDGET_DECISION
+        ]
+        if len(decisions) != 1:
+            raise ValueError(
+                "Budget decision must precede the native checkpoint boundary"
+            )
+    boundary = call(
+        "check", "rollout_id + 1" + (", budget_final=_md_final" if budget else "")
+    )
     if has_prefetch:
         next_rollouts = [
             node
@@ -199,8 +224,12 @@ def patch_source(source: str) -> str:
     save_index = save_body.index(save)
     save_body[save_index:save_index] = _statements(boundary)
     save_index = save_body.index(save)
+    # A requested stop skips the rest of the rollout. A Budget stop keeps its
+    # weight sync and final eval; the controller then ends the loop.
     save_body[save_index + 1 : save_index + 1] = _statements(
-        "if _dojo_control.stopping:\n    " + call("checkpoint_saved") + "\n    break"
+        "if _dojo_control.stopping:\n    "
+        + call("checkpoint_saved")
+        + "\n    if _dojo_control.exit_after_save:\n        break"
     )
     train.body.extend(_statements(call("finish")))
     ast.fix_missing_locations(tree)

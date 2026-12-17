@@ -1,7 +1,9 @@
 """Patch slime/Miles ``train.py`` to save and stop when a ``Budget`` runs out.
 
 Before the save check, a spent budget makes the current rollout the last one
-(forcing a synchronous save); the loop then breaks. Apply after other patches.
+(forcing a synchronous save); the loop then breaks. Apply after other patches
+except the training-control patch, which runs last and passes this decision to
+the run controller (``patch_training_control``).
 """
 
 from __future__ import annotations
