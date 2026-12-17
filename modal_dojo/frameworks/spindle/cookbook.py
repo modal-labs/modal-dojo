@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 from contextlib import contextmanager
@@ -49,12 +50,9 @@ class CookbookRL:
                 "dataset_builder must be a tinker-cookbook builder; build one from a "
                 "Dojo dataset with modal_dojo.tinker.rl_dataset_builder"
             )
-        if (
-            config.async_config is not None
-            or config.stream_minibatch_config is not None
-        ):
+        if config.stream_minibatch_config is not None:
             raise DojoConfigError(
-                "SpindleRecipe v0 supports synchronous tinker-cookbook RL only"
+                "SpindleRecipe v0 does not support stream_minibatch_config"
             )
         if config.max_tokens <= 0:
             raise DojoConfigError("max_tokens must be positive")
@@ -68,11 +66,16 @@ class CookbookRL:
         from tinker_cookbook.rl import train as rl_train
         from tinker_cookbook.tokenizer_utils import get_tokenizer
 
+        from . import ergo
+
         # rl_train.main opens its own ServiceClient, which reaches Spindle the
         # same way this one does.
         del client
+        ergo.register()
         tokenizer = await asyncio.to_thread(get_tokenizer, self.model_name)
-        _Reporter(ctx, tokenizer).install(rl_train)
+        _Reporter(ctx, tokenizer, self.config.async_config is not None).install(
+            rl_train
+        )
         try:
             # Retries resume from checkpoints.jsonl in this directory.
             await rl_train.main(chz.replace(self.config, log_path=ctx.log_dir))
@@ -123,10 +126,11 @@ def _decode_turns(tokenizer, trajectory) -> list[dict[str, str]]:
 class _Reporter:
     """Phases, metrics, timing and training rollouts from tinker-cookbook RL."""
 
-    def __init__(self, ctx, tokenizer):
+    def __init__(self, ctx, tokenizer, asynchronous=False):
         self.ctx = ctx
         self.run = ctx.run
         self.tokenizer = tokenizer
+        self.asynchronous = asynchronous
         self.groups = []
 
     def install(self, rl_train):
@@ -164,9 +168,25 @@ class _Reporter:
         @wraps(do_group_rollout)
         async def capture_group(env_group_builder, *args, **kwargs):
             group = await do_group_rollout(env_group_builder, *args, **kwargs)
-            if _training_rollout.get():
+            if _training_rollout.get() and not reporter.asynchronous:
                 reporter.groups.append((env_group_builder.logging_tags(), group))
             return group
+
+        train_groups = rl_train.do_train_step_and_get_sampling_client
+
+        @wraps(train_groups)
+        async def capture_trained_groups(*args, **kwargs):
+            # Async rollouts overlap training, so a step reports the groups it trains on.
+            call = inspect.signature(train_groups).bind(*args, **kwargs).arguments
+            reporter.groups = [
+                (builder.logging_tags(), group)
+                for builder, group in zip(
+                    call["env_group_builders_P"],
+                    call["trajectory_groups_P"],
+                    strict=True,
+                )
+            ]
+            return await train_groups(*args, **kwargs)
 
         def report_phase(phase, operation):
             @wraps(operation)
@@ -186,6 +206,8 @@ class _Reporter:
         ml_log.setup_logging = setup_logging_with_dojo
         trace.trace_iteration = trace_iteration_with_dojo
         rollouts.do_group_rollout = capture_group
+        if self.asynchronous:
+            rl_train.do_train_step_and_get_sampling_client = capture_trained_groups
         for phase, name in _PHASE_FUNCTIONS.items():
             setattr(rl_train, name, report_phase(phase, getattr(rl_train, name)))
 
@@ -195,11 +217,12 @@ class _Reporter:
     def log_metrics(self, metrics, step=None):
         # Only training metrics mark a batch; the final weights' evaluation is
         # logged after the last batch with just its step.
-        if "progress/batch" not in metrics:
+        batch = metrics.get("progress/batch", metrics.get("training_client/step"))
+        if batch is None:
             if step is not None:
                 self.ctx.log_metrics(step, **metrics)
             return
-        step = int(metrics["progress/batch"])
+        step = int(batch)
         self.run.metrics = {}
         self.ctx.log_metrics(step, **metrics)
         try:
