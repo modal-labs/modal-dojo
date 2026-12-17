@@ -20,6 +20,7 @@ def launch(recipe, *, show_output: bool = True, yes: bool = False) -> TrainingRu
     from modal_dojo.common.config import (
         CONFIG_PATH,
         get_framework_status_url,
+        has_framework_status_url_override,
         require_migrated_config,
     )
     from modal_dojo.common.ids import create_hash
@@ -35,7 +36,8 @@ def launch(recipe, *, show_output: bool = True, yes: bool = False) -> TrainingRu
     training_run_id = create_hash(
         program.model_name, "", f"SpindleRecipe:{Framework.SPINDLE.value}", "", ""
     )
-    ensure_dashboard_deployed()
+    if not has_framework_status_url_override():
+        ensure_dashboard_deployed()
     framework_status_url = get_framework_status_url() or ""
     if not framework_status_url:
         raise DojoConfigError(
@@ -115,11 +117,16 @@ def build_spindle_app(
 
     # Pickle the caller's programs, reward functions and builders by value.
     _, caller_script = resolve_caller_context()
+    excludes_path = "/tmp/dojo-spindle-uv-excludes.txt"
     image = (
         modal.Image.debian_slim(python_version="3.12")
         # tinker-cookbook records the code state with git.
         .apt_install("git")
-        .uv_pip_install(*spindle_requirements())
+        .run_commands(f"printf '%s\\n' orjson > {excludes_path}")
+        .uv_pip_install(
+            *spindle_requirements(),
+            extra_options=f"--excludes {excludes_path}",
+        )
         .add_local_python_source("modal_dojo", copy=True)
     )
     image = mount_caller_source(mount_tools_dir(image), caller_script)

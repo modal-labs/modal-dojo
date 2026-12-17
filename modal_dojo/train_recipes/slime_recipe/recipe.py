@@ -52,6 +52,7 @@ from modal_dojo.train_recipes.validation import (
 SlimeLossMaskType = Literal["qwen", "qwen3", "qwen3_5", "distill_qwen"]
 
 _SLIME_SKIP = {
+    "kernel_cache",
     "environment",
     "async_mode",
     "metrics",
@@ -435,6 +436,9 @@ class SlimeRecipe(BaseTrainRecipe):
             Keyword arguments for tokenizer ``apply_chat_template``, passed as JSON.
         train_env_vars:
             Env vars for the training processes, passed as inline JSON.
+        kernel_cache:
+            Keep Triton's compiled kernels and autotune results on the
+            ``triton-cache`` volume, so later runs reuse them.
         multimodal_keys:
             Multimodal dataset columns passed as JSON.
         sglang_cuda_graph_backend_prefill:
@@ -617,6 +621,7 @@ class SlimeRecipe(BaseTrainRecipe):
     sglang_config: dict | None = None
     apply_chat_template_kwargs: dict | str = ""
     train_env_vars: dict | str | None = None
+    kernel_cache: bool = False
     multimodal_keys: dict | str | None = None
 
     # ── Validators ───────────────────────────────────────────────────────────

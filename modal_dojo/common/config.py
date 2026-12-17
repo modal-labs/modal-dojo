@@ -322,6 +322,11 @@ def modal_proxy_auth_headers() -> dict[str, str]:
     return {}
 
 
+def has_framework_status_url_override() -> bool:
+    """Return True when ``MODAL_DOJO_FRAMEWORK_STATUS_URL`` is explicitly set."""
+    return bool(os.environ.get("MODAL_DOJO_FRAMEWORK_STATUS_URL", "").strip())
+
+
 def get_framework_status_url() -> str | None:
     """Resolve the framework-status endpoint URL, or ``None``.
 

@@ -49,7 +49,7 @@ probe_image = (
 )
 
 slack_secret = modal.Secret.from_name("dojo-bot-slack", environment_name=MODAL_ENV)
-hf_secret = modal.Secret.from_name("huggingface-secret", environment_name="main")
+hf_secret = modal.Secret.from_name("huggingface-secret", environment_name=MODAL_ENV)
 
 app = modal.App("gym-synmon-launcher")
 
@@ -340,7 +340,6 @@ def monitor(model: str = "", num_steps: int = 1) -> dict:
 @app.function(
     image=probe_image,
     timeout=LAUNCH_TIMEOUT_S,
-    schedule=modal.Cron("17 0 * * 0"),
     secrets=[slack_secret],
 )
 def launch_weekly(model: str = "", num_steps: int = 1) -> list[dict]:

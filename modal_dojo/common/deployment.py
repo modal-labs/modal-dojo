@@ -216,6 +216,7 @@ class CustomDeployment(BaseModel):
         app_name: str | None = None,
         served_model_name: str | None = None,
         unauthenticated: bool = False,
+        adapter_by_default: bool = False,
     ) -> "CustomDeployment":
         """Deploy ``model`` with an SGLang or vLLM serving recipe.
 
@@ -236,6 +237,9 @@ class CustomDeployment(BaseModel):
                 Model name exposed to clients.
             unauthenticated:
                 Whether the endpoint accepts requests without proxy credentials.
+            adapter_by_default:
+                With a LoRA or PEFT checkpoint, apply its adapter to requests that
+                select none, for clients that can't name it in ``model``.
 
         Returns:
             The deployed ``CustomDeployment`` handle.
@@ -342,6 +346,7 @@ class CustomDeployment(BaseModel):
                 checkpoints_mount_path=checkpoints_mount_path,
                 unauthenticated=unauthenticated,
                 lora_adapter=(adapter_name, adapter_path) if adapter_path else None,
+                adapter_by_default=adapter_by_default,
             )
         elif isinstance(recipe, VllmRecipe):
             from modal_dojo.deploy_recipes.vllm_recipe.serve_vllm import (

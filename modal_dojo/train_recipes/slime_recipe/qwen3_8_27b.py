@@ -59,7 +59,6 @@ class Qwen3_8_27B_Recipe(SlimeRecipe):
     overlap_cpu_optimizer_d2h_h2d: bool = True
     use_precision_aware_optimizer: bool = True
 
-    # Pinned slime Megatron has no fused attention path for this architecture.
-    attention_backend: str = "unfused"
+    attention_backend: str = "flash"
 
     eps_clip_high: float | None = None

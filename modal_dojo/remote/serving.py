@@ -61,7 +61,9 @@ class SGLangEndpoint:
     ``port``, ``tp``, ``dp``, ``server_args``, ``startup_timeout``, and
     optionally ``request_model``, the ``model`` warmup requests send (a LoRA
     deployment's ``<served_model_name>:<adapter>``, so warmup runs the
-    adapter's path), and ``rollout_server_args``, ``ServerArgs`` values
+    adapter's path), ``default_adapter``, an adapter a proxy on ``port``
+    applies to requests that select none, with SGLang one port above, and
+    ``rollout_server_args``, ``ServerArgs`` values
     filtered against this SGLang build's launch flags before ``server_args``
     override them."""
 
@@ -70,6 +72,7 @@ class SGLangEndpoint:
         from modal_dojo.deploy_recipes.sglang_recipe._sglang_endpoint import (
             build_server_cmd,
             merge_rollout_server_args,
+            negatable_server_arg_names,
             rewrite_chat_template_kwargs,
             server_arg_names,
             start_server,
@@ -79,7 +82,8 @@ class SGLangEndpoint:
 
         spec = _serve_spec()
         model_path = spec["model_path"]
-        port = spec["port"]
+        default_adapter = spec.get("default_adapter")
+        port = spec["port"] + 1 if default_adapter else spec["port"]
         served_model_name = spec.get("request_model") or spec["served_model_name"]
 
         server_args = spec["server_args"]
@@ -93,7 +97,10 @@ class SGLangEndpoint:
                 rollout_args = rollout_args.copy()
                 rollout_args.pop("attn_dp_size", None)
             server_args, dropped = merge_rollout_server_args(
-                server_args, rollout_args, server_arg_names(ServerArgs)
+                server_args,
+                rollout_args,
+                server_arg_names(ServerArgs),
+                negatable_server_arg_names(ServerArgs),
             )
             if dropped:
                 print(f"[modal-dojo] Not SGLang server arguments, skipped: {dropped}")
@@ -122,6 +129,10 @@ class SGLangEndpoint:
             successful_requests=2,
             request_timeout=60.0,
         )
+        if default_adapter:
+            from modal_dojo.deploy_recipes.sglang_recipe._lora_proxy import serve
+
+            self.proxy = serve(spec["port"], port, default_adapter)
         print(f"[modal-dojo] SGLang serving {served_model_name} ready.")
 
     @modal.exit()

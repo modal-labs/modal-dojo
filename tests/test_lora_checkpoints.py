@@ -391,6 +391,8 @@ def test_recipe_from_training_run_uses_its_image_gpus_and_sglang_settings() -> N
         "lora_backend": "triton",
         "max_lora_rank": 32,
         "context_length": 32768,
+        # Full prefill, as Miles' rollout engines run it.
+        "enable_decoder_swa_bounded_replay": False,
     }
     # An explicit setting overrides the run's.
     assert recipe.server_args(served_model_name="base")["--context-length"] == "65536"

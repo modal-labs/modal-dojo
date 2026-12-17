@@ -58,7 +58,7 @@ class Qwen3_6_35B_Recipe(SlimeRecipe):
     use_precision_aware_optimizer: bool = True
 
     memory: int | tuple[int, int] | None = (128, 2_097_152)
-    attention_backend: str = "unfused"
+    attention_backend: str = "flash"
 
     ref_load: str = "/checkpoints/Qwen3.6-35B-A3B_torch_dist_tp2pp1"
     no_save_optim: bool = True

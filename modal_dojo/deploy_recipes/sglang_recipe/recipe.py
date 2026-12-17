@@ -123,6 +123,12 @@ class SglangRecipe(BaseDeployRecipe):
                 and value is not None
             },
         }
+        # Miles' rollout engines run DeepSeek V4.1 with full prefill unless the recipe
+        # turns bounded replay on. Serve the same way: with a LoRA adapter, SGLang's
+        # bounded replay fails its first prefill.
+        settings["rollout_server_args"].setdefault(
+            "enable_decoder_swa_bounded_replay", False
+        )
         if recipe.get("gpu_type"):
             settings["gpu"] = recipe["gpu_type"]
         if recipe.get("rollout_num_gpus_per_engine"):

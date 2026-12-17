@@ -43,7 +43,6 @@ def register_modal_cloudpickle_reducers() -> None:
     copyreg.pickle(modal.Queue, _reduce_modal_name_or_id_handle)
     copyreg.pickle(modal.Volume, _reduce_modal_volume)
     copyreg.pickle(modal.Secret, _reduce_modal_secret)
-    copyreg.pickle(modal.NetworkFileSystem, _reduce_modal_named_handle)
     copyreg.pickle(modal.Proxy, _reduce_modal_named_handle)
     copyreg.pickle(modal.FunctionCall, _reduce_modal_id_handle)
     copyreg.pickle(modal.Image, _reduce_modal_id_handle)
@@ -192,7 +191,7 @@ def _restore_modal_named_handle(
     kwargs: dict[str, Any] = {}
     if environment_name is not None:
         kwargs["environment_name"] = environment_name
-    if class_name in {"Dict", "Queue", "NetworkFileSystem"}:
+    if class_name in {"Dict", "Queue"}:
         kwargs["create_if_missing"] = create_if_missing
     return getattr(modal, class_name).from_name(name, **kwargs)
 

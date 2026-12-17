@@ -406,3 +406,35 @@ def test_compaction_keeps_unread_summary_when_canonical_read_fails(
     assert (
         metadata.vol_get_summary_items(MetadataStore.TRAINING_RUNS_SUMMARY) == summary
     )
+
+
+def test_prefix_reads_are_bounded_concurrent_and_exclude_other_runs(
+    fake_volume, monkeypatch
+):
+    store = MetadataStore.ADVANTAGE_DISTRIBUTIONS
+    for key in ["target__0", "target__1", "target__2", "target__3", "other__0"]:
+        metadata.vol_put(store, key, {"key": key})
+    original_read = fake_volume.read_file._sync_fn
+    lock = threading.Lock()
+    barrier = threading.Barrier(2, timeout=2)
+    active = peak = 0
+    seen = []
+
+    def read(path):
+        nonlocal active, peak
+        with lock:
+            seen.append(path)
+            active += 1
+            peak = max(peak, active)
+        try:
+            barrier.wait()
+            return original_read(path)
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(fake_volume.read_file, "_sync_fn", read)
+    rows = metadata.vol_list_prefix(store, "target__")
+    assert [row["key"] for row in rows] == [f"target__{i}" for i in range(4)]
+    assert len(seen) == 4 and all("target__" in path for path in seen)
+    assert 1 < peak <= metadata._READ_CONCURRENCY

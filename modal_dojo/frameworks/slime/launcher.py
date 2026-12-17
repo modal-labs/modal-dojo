@@ -21,14 +21,15 @@ import shlex
 import subprocess
 import time
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from modal import App, Image, Secret
 
 from modal_dojo.common import hf_secrets, proxy_auth_secrets
 
 
-from modal_dojo.common.dataset import DatasetConfig, HarborDataset, _SftDataset
+from modal_dojo.common.dataset import DatasetConfig, HarborTasks, _SftDataset
+from modal_dojo.common.errors import DojoConfigError
 from modal_dojo.common.framework import (
     mount_tools_dir,
 )
@@ -75,6 +76,7 @@ from modal_dojo.common.convert_lock import (
 )
 from modal_dojo.common.torch_dist_checkpoint import (
     is_complete_torch_dist_checkpoint_dir,
+    parse_torch_dist_iteration,
 )
 
 from modal_dojo.train_recipes.slime_recipe.recipe import (
@@ -93,17 +95,13 @@ from .modal_helpers.utils import (
 from modal_dojo.common.budget import driver_budget_env
 from modal_dojo.common.budget_stop_patch import encoded_patch as budget_stop_patch
 from modal_dojo.common.patches import _MEGATRON_PATCHES, encode_patch
-from modal_dojo.common.checkpoint import Checkpoint
+from modal_dojo.common.checkpoint import Checkpoint, CheckpointType
 from modal_dojo.common.framework import Framework
 
 
 SLIME_ROOT = "/root/slime"
 # Pin by digest to prevent mutable-tag drift.  Tag: nightly-dev-20260722a
 SLIME_IMAGE = "slimerl/slime@sha256:a97ec147e37bef050337a9b229036eda00b4aa9c4d02b31a0109dc850f8ca342"
-# v0.8.0+ makes per-task CPU/memory requests configurable via enforcement
-# policies ("limit"/"ignore"), letting sandboxes burst on Modal and bill by
-# actual CPU-/RAM-second usage instead of over-provisioning a static reservation.
-HARBOR_PKG_VERSION = "0.8.0"
 
 _SLIME_PATCHES = Path(__file__).parent / "modal_helpers" / "patches"
 _PATCH_VALIDATION_B64 = encode_patch("patch_validation", _MEGATRON_PATCHES)
@@ -172,6 +170,12 @@ _PATCH_QWEN3_5_HF_DISPATCH_B64 = encode_patch(
 _PATCH_SGLANG_TRTLLM_MOE_REPACK_B64 = encode_patch(
     "patch_sglang_trtllm_moe_repack", _SLIME_PATCHES
 )
+_PATCH_PACKED_WEIGHT_BROADCAST_B64 = encode_patch(
+    "patch_packed_weight_broadcast", _SLIME_PATCHES
+)
+_PATCH_TE_FLASH_ATTENTION_SM103_B64 = encode_patch(
+    "patch_te_flash_attention_sm103", _SLIME_PATCHES
+)
 
 # Patches targeting /root/slime* — a git overlay replaces that directory, so
 # these are skipped in the base image when an overlay is configured and applied
@@ -189,6 +193,7 @@ _SLIME_ROOT_PATCHES_B64 = (
     _PATCH_QWEN3_5_HF_DISPATCH_B64,
     _PATCH_SUBSTEP_TIMING_B64,
     _PATCH_MULTIMODAL_PROMPT_FILTER_B64,
+    _PATCH_PACKED_WEIGHT_BROADCAST_B64,
 )
 
 # Patches targeting Megatron-LM or site-packages — survive a git overlay.
@@ -198,6 +203,7 @@ _SLIME_EXTERNAL_PATCHES_B64 = (
     _PATCH_DIST_CKPT_QUANTIZED_B64,
     _PATCH_DIST_CKPT_NOFORK_B64,
     _PATCH_SGLANG_TRTLLM_MOE_REPACK_B64,
+    _PATCH_TE_FLASH_ATTENTION_SM103_B64,
 )
 
 
@@ -359,6 +365,125 @@ def _preflight_wandb(wandb_cfg: WandbConfig) -> str:
     return preflight_wandb(wandb_cfg)
 
 
+def _effective_ref_load(slime: SlimeRecipe) -> str:
+    """Return ``ref_load`` with ``extra_config`` override precedence."""
+    hatch = slime._escape_hatch_values()
+    if "ref_load" in hatch:
+        return str(hatch["ref_load"] or "")
+    return str(slime.ref_load or "")
+
+
+def _is_selected_megatron_parent(checkpoint: Checkpoint | None, save_path: str) -> bool:
+    return (
+        checkpoint is not None
+        and checkpoint.checkpoint_type == CheckpointType.megatron
+        and PurePosixPath(checkpoint.path).parent == PurePosixPath(save_path)
+    )
+
+
+def _is_user_managed_reference(
+    save_path: str,
+    *,
+    explicit_ref_load: bool,
+    checkpoint: Checkpoint | None = None,
+) -> bool:
+    """Return True when ``save_path`` is an existing user-supplied reference Dojo does not own.
+
+    Dojo only owns auto-defaulted ``ref_load`` caches, paths that do not exist
+    yet, and directories carrying ``.conversion_config.json`` written by
+    ``convert_checkpoint``. Any other existing ``ref_load`` (or the parent of a
+    selected Megatron checkpoint) belongs to the user and must never be deleted.
+    """
+    if _is_selected_megatron_parent(checkpoint, save_path):
+        return True
+    return (
+        explicit_ref_load
+        and os.path.exists(save_path)
+        and not os.path.isfile(os.path.join(save_path, _CONVERSION_CONFIG_FILE))
+    )
+
+
+def _validate_user_reference_checkpoint(
+    save_path: str,
+    *,
+    checkpoint: Checkpoint | None = None,
+    ref_ckpt_step: Any = None,
+) -> str:
+    """Validate an existing user-supplied Megatron reference without deleting it."""
+    if not os.path.isdir(save_path):
+        raise ValueError(
+            f"Selected reference checkpoint is not a directory: {save_path}"
+        )
+    if ref_ckpt_step is not None:
+        if (
+            isinstance(ref_ckpt_step, bool)
+            or not isinstance(ref_ckpt_step, int)
+            or ref_ckpt_step < 0
+        ):
+            raise ValueError(f"Invalid ref_ckpt_step: {ref_ckpt_step!r}")
+        target = os.path.join(save_path, f"iter_{ref_ckpt_step:07d}")
+        if not is_complete_torch_dist_checkpoint_dir(target):
+            raise ValueError(f"Selected reference checkpoint is incomplete: {target}")
+        return target
+    if is_complete_torch_dist_checkpoint_dir(save_path):
+        return save_path
+    if _is_selected_megatron_parent(checkpoint, save_path):
+        assert checkpoint is not None
+        if not is_complete_torch_dist_checkpoint_dir(checkpoint.path):
+            raise ValueError(
+                f"Selected reference checkpoint is incomplete: {checkpoint.path}"
+            )
+        return checkpoint.path
+    if has_torch_dist_checkpoint(
+        save_path, is_complete=is_complete_torch_dist_checkpoint_dir
+    ):
+        return save_path
+    raise ValueError(
+        f"Reference checkpoint at {save_path} is incomplete and has no conversion "
+        "metadata; refusing to delete a user-provided directory."
+    )
+
+
+def _resolve_ref_load_defaults(slime: SlimeRecipe, model: ModelConfig | None) -> bool:
+    """Apply default non-bridge ``ref_load`` when unspecified; return whether user set it."""
+    explicit = bool(_effective_ref_load(slime))
+    if (
+        not explicit
+        and isinstance(slime.extra_config, dict)
+        and "ref_load" in slime.extra_config
+    ):
+        cleaned = {k: v for k, v in slime.extra_config.items() if k != "ref_load"}
+        object.__setattr__(slime, "extra_config", cleaned or None)
+        if slime.ref_load:
+            object.__setattr__(slime, "ref_load", "")
+    if model and getattr(slime, "megatron_to_hf_mode", "") != "bridge" and not explicit:
+        # Non-bridge: pre-convert HF -> torch_dist (convert_checkpoint) and load that as the
+        # reference checkpoint. In bridge mode we instead load the HF weights directly via
+        # AutoBridge; ref_load is set to the local HF snapshot dir at train time.
+        slug = model.model_name.replace("/", "--")
+        object.__setattr__(slime, "ref_load", f"/checkpoints/torch_dist/{slug}-v31")
+    return explicit
+
+
+def _pin_trained_reference_step(
+    slime: SlimeRecipe, checkpoint: Checkpoint | None
+) -> None:
+    """Pin Slime's ``ref_ckpt_step`` when a selected Megatron checkpoint is used as ``ref_load``
+    and no explicit ``ref_ckpt_step`` is configured."""
+    ref_load = _effective_ref_load(slime)
+    if not ref_load or not _is_selected_megatron_parent(checkpoint, ref_load):
+        return
+    extra = dict(slime.extra_config or {})
+    if extra.get("ref_ckpt_step") is not None:
+        return
+    assert checkpoint is not None
+    step = parse_torch_dist_iteration(PurePosixPath(checkpoint.path).name)
+    if step is None:
+        return
+    extra["ref_ckpt_step"] = step
+    object.__setattr__(slime, "extra_config", extra)
+
+
 def build_slime_app(
     *,
     training_run_id: str,
@@ -374,6 +499,8 @@ def build_slime_app(
     app_name = name or f"slime-{type(slime).__name__.lstrip('_').lower()}"
     volume_prefix = f"slime-{type(slime).__name__.lstrip('_').lower()}"
 
+    if isinstance(dataset, HarborTasks) or isinstance(eval_dataset, HarborTasks):
+        raise DojoConfigError("HarborTasks is only supported with Miles recipes")
     SlimeRecipe._validate_custom_model_architecture(model)
     SlimeRecipe._validate_datasets(dataset, eval_dataset, loss_type=slime.loss_type)
     if slime.loss_type == "sft_loss":
@@ -399,16 +526,8 @@ def build_slime_app(
                 f"use_dynamic_batch_size={slime.use_dynamic_batch_size}."
             )
 
-    if (
-        model
-        and getattr(slime, "megatron_to_hf_mode", "") != "bridge"
-        and not slime.ref_load
-    ):
-        # Non-bridge: pre-convert HF -> torch_dist (convert_checkpoint) and load that as the
-        # reference checkpoint. In bridge mode we instead load the HF weights directly via
-        # AutoBridge; ref_load is set to the local HF snapshot dir at train time.
-        slug = model.model_name.replace("/", "--")
-        object.__setattr__(slime, "ref_load", f"/checkpoints/torch_dist/{slug}-v31")
+    _explicit_ref_load = _resolve_ref_load_defaults(slime, model)
+    _pin_trained_reference_step(slime, checkpoint)
 
     # ── GDN compatibility ─────────────────────────────────────────────────
     # Models with Gated Delta Net (GDN) layers (use_gated_attention=True)
@@ -453,9 +572,6 @@ def build_slime_app(
             remote_path=f"/tmp/{os.path.basename(patch)}",
             copy=True,
         )
-
-    if isinstance(dataset, HarborDataset) or isinstance(eval_dataset, HarborDataset):
-        image = image.uv_pip_install(f"harbor=={HARBOR_PKG_VERSION}")
 
     image = _overlay_slime_source(image, slime)
     if slime.budget is not None:
@@ -529,8 +645,10 @@ def build_slime_app(
             volume_prefix=volume_prefix,
             data_volume_name=slime.data_volume_name,
             mount_metadata=True,
+            kernel_cache=slime.kernel_cache,
         )
     )
+    environment = shared.training_environment(slime)
     hf_cache_volume = all_volumes[str(HF_CACHE_PATH)]
     data_volume = all_volumes[str(DATA_PATH)]
     checkpoints_volume = all_volumes[checkpoints_mount_path]
@@ -606,7 +724,18 @@ def build_slime_app(
         hf_cache_volume.reload()
         checkpoints_volume.reload()
 
-        save_path = str(slime.ref_load)
+        save_path = _effective_ref_load(slime)
+        if _is_user_managed_reference(
+            save_path, explicit_ref_load=_explicit_ref_load, checkpoint=checkpoint
+        ):
+            ref_path = _validate_user_reference_checkpoint(
+                save_path,
+                checkpoint=checkpoint,
+                ref_ckpt_step=slime._escape_hatch_values().get("ref_ckpt_step"),
+            )
+            print(f"Using user-provided reference checkpoint at {ref_path}.")
+            flush_status_reporter(timeout_seconds=2.0)
+            return None
         current_config = _build_conversion_config(slime, model=model)
         cache_status, stored_config = _checkpoint_conversion_cache_status(
             save_path, current_config
@@ -686,7 +815,7 @@ def build_slime_app(
         framework_status_url: str = "",
         framework_status_token: str = "",
     ):
-        save_path = str(slime.ref_load)
+        save_path = _effective_ref_load(slime)
 
         num_nodes, nproc_per_node, extra_args = get_checkpoint_conversion_policy(
             slime, model=model
@@ -740,7 +869,7 @@ def build_slime_app(
                 f"--hf-checkpoint {shlex.quote(hf_path)} --save {shlex.quote(save_path)}"
             )
 
-        env = {**os.environ, **slime.environment}
+        env = {**os.environ, **environment}
         env.pop("NCCL_NVLS_ENABLE", None)
         if any(arg.startswith("--pipeline-model-parallel-size ") for arg in extra_args):
             env["SKIP_PP_AUTOINFLATE"] = "1"
@@ -904,7 +1033,7 @@ def build_slime_app(
                     if (
                         resume_checkpoint is None
                         and slime.megatron_to_hf_mode == "bridge"
-                        and not slime.ref_load
+                        and not _effective_ref_load(slime)
                         and _hf_ref
                     ):
                         object.__setattr__(slime, "ref_load", _hf_ref)
@@ -920,13 +1049,13 @@ def build_slime_app(
 
             runtime_env = {
                 "env_vars": {
-                    **slime.environment,
+                    **environment,
                     "no_proxy": ",".join(
                         value
                         for value in (
                             "127.0.0.1",
                             cluster.head_addr,
-                            slime.environment.get("no_proxy", ""),
+                            environment.get("no_proxy", ""),
                         )
                         if value
                     ),
@@ -955,15 +1084,17 @@ def build_slime_app(
             print(slime.gpu_allocation.summary())
 
             await set_status(SlimeStatus.ROLLOUT_INITIALIZING)
-            async with cluster.forward_dashboard() as tunnel:
-                print(f"Ray dashboard: {tunnel.url}")
-                await shared.run_training_attempts(
-                    cluster=cluster,
-                    recipe=slime,
-                    run_record=run_record,
-                    runtime_env=runtime_env,
-                    build_cmd=build_cmd,
-                )
+            # Do not open a modal.forward tunnel for Ray's dashboard: forwarded
+            # URLs are public and Ray's dashboard has no authentication, allowing
+            # arbitrary job submission to the head node. Jobs are submitted over
+            # 127.0.0.1, matching Miles.
+            await shared.run_training_attempts(
+                cluster=cluster,
+                recipe=slime,
+                run_record=run_record,
+                runtime_env=runtime_env,
+                build_cmd=build_cmd,
+            )
 
             return await shared.complete_training_run(
                 run_record,

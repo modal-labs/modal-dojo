@@ -45,6 +45,10 @@ from modal_dojo.train_recipes.miles_recipe.qwen3_8_27b import (
     Qwen3_8_27B_Miles_LoRA_256k_Recipe,
     Qwen3_8_27B_Miles_LoRA_Recipe,
 )
+from modal_dojo.train_recipes.miles_recipe.qwen4_35b import (
+    Qwen4_35B_Miles_LoRA_256k_Recipe,
+    Qwen4_35B_Miles_LoRA_Recipe,
+)
 
 __all__ = [
     "Beam_1_0_501B_A23B_LoRA_256k_Recipe",
@@ -66,4 +70,6 @@ __all__ = [
     "Qwen3_5_4B_Miles_Recipe",
     "Qwen3_8_27B_Miles_LoRA_Recipe",
     "Qwen3_8_27B_Miles_LoRA_256k_Recipe",
+    "Qwen4_35B_Miles_LoRA_Recipe",
+    "Qwen4_35B_Miles_LoRA_256k_Recipe",
 ]
