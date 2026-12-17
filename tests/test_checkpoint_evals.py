@@ -15,6 +15,7 @@ from modal_dojo.common.checkpoint_evals import ModalEval, serve_checkpoint
 from modal_dojo.common.deployment import CustomDeployment
 from modal_dojo.common.errors import DojoConfigError
 from modal_dojo.common.framework import Framework
+from modal_dojo.common import run as run_module
 from modal_dojo.common.run import TrainingRun
 from modal_dojo.train_recipes.slime_recipe.recipe import SlimeRecipe
 from modal_dojo.utils.metadata import MetadataStore, vol_get, vol_put
@@ -625,23 +626,49 @@ def test_evaluations_submit_the_checkpoints_saved_since_and_read_them(
     }
 
 
+class _Clock:
+    """``time`` for TrainingRun, where waiting takes no real time."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch) -> _Clock:
+    clock = _Clock()
+    monkeypatch.setattr(run_module, "time", clock)
+    return clock
+
+
 class _Call:
     """A training call that finishes after ``polls`` waits time out."""
 
-    def __init__(self, polls: int) -> None:
+    def __init__(self, polls: int, clock: _Clock | None = None) -> None:
         self.polls = polls
+        self.clock = clock
         self.timeouts: list[float | None] = []
 
     def get(self, timeout=None):
         self.timeouts.append(timeout)
         if len(self.timeouts) <= self.polls:
+            if self.clock is not None and timeout is not None:
+                self.clock.sleep(timeout)
             raise TimeoutError()
         return {}
 
 
 @pytest.mark.parametrize(("config", "submits"), [({}, 0), (None, 3)])
 def test_waiting_on_a_run_submits_its_evals_as_checkpoints_are_saved(
-    fake_volume, monkeypatch, config, submits
+    fake_volume, monkeypatch, clock, config, submits
 ):
     if config is None:
         config = {"modal_eval": {"eval_id": "el-1", "every_n_steps": 40}}
@@ -652,7 +679,7 @@ def test_waiting_on_a_run_submits_its_evals_as_checkpoints_are_saved(
         config=config,
     )
     run.save()
-    run._function_call = _Call(polls=2 if submits else 0)
+    run._function_call = _Call(polls=2 if submits else 0, clock=clock)
     submitted = []
     monkeypatch.setattr(checkpoint_evals, "submit_due", submitted.append)
 
@@ -666,21 +693,27 @@ def test_waiting_on_a_run_submits_its_evals_as_checkpoints_are_saved(
         assert run._function_call.timeouts == [None]
 
 
-def test_waiting_with_a_timeout_still_times_out(fake_volume, monkeypatch):
+def test_waiting_with_a_timeout_still_times_out(fake_volume, monkeypatch, clock):
     run = TrainingRun(
         training_run_id="run",
         modal_app_id="ap-run",
         framework=Framework.SLIME,
         config={"modal_eval": {"eval_id": "el-1", "every_n_steps": 40}},
     )
-    run._function_call = _Call(polls=10**9)
+    run._function_call = _Call(polls=10**9, clock=clock)
     monkeypatch.setattr(checkpoint_evals, "submit_due", lambda run_id: None)
 
-    with pytest.raises(TimeoutError, match=r"Timed out after 0\.01s"):
-        run.wait(timeout=0.01)
+    with pytest.raises(TimeoutError, match="Timed out after 600s"):
+        run.wait(timeout=600)
+    # It polled every minute until the time was up.
+    assert run._function_call.timeouts == [60.0] * 10
 
 
-def test_a_failure_to_submit_never_stops_waiting(fake_volume, monkeypatch, capsys):
+def test_a_timeout_the_training_call_raises_ends_the_wait(fake_volume, monkeypatch):
+    class _TimedOut:
+        def get(self, timeout=None):
+            raise TimeoutError("the rollout timed out")
+
     run = TrainingRun(
         training_run_id="run",
         modal_app_id="ap-run",
@@ -688,7 +721,46 @@ def test_a_failure_to_submit_never_stops_waiting(fake_volume, monkeypatch, capsy
         config={"modal_eval": {"eval_id": "el-1", "every_n_steps": 40}},
     )
     run.save()
-    run._function_call = _Call(polls=1)
+    run._function_call = _TimedOut()
+    monkeypatch.setattr(checkpoint_evals, "submit_due", lambda run_id: None)
+
+    with pytest.raises(TimeoutError, match="the rollout timed out"):
+        run.wait()
+
+
+def test_waiting_on_a_group_submits_each_run_s_evals(fake_volume, monkeypatch):
+    runs = [
+        TrainingRun(
+            training_run_id=run_id,
+            modal_app_id=f"ap-{run_id}",
+            framework=Framework.SLIME,
+            config={"modal_eval": {"eval_id": "el-1", "every_n_steps": 40}},
+        )
+        for run_id in ("run-a", "run-b")
+    ]
+    for run in runs:
+        run.save()
+        run._function_call = _Call(polls=0)
+    submitted = []
+    monkeypatch.setattr(checkpoint_evals, "submit_due", submitted.append)
+    monkeypatch.setattr(TrainingRun, "close", lambda self: None)
+
+    TrainingRun.wait_all(runs, poll_interval=0)
+
+    assert submitted == ["run-a", "run-b"]
+
+
+def test_a_failure_to_submit_never_stops_waiting(
+    fake_volume, monkeypatch, clock, capsys
+):
+    run = TrainingRun(
+        training_run_id="run",
+        modal_app_id="ap-run",
+        framework=Framework.SLIME,
+        config={"modal_eval": {"eval_id": "el-1", "every_n_steps": 40}},
+    )
+    run.save()
+    run._function_call = _Call(polls=1, clock=clock)
 
     def submit_due(run_id):
         raise RuntimeError("Modal Evals is unavailable")

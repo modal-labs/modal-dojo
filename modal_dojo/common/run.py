@@ -290,12 +290,10 @@ class TrainingRun(BaseModel):
             current,
             save_results,
             saved_results,
-            submit_due,
             with_saved_results,
         )
 
-        if self._has_checkpoint_evals():
-            submit_due(self.training_run_id)
+        self._submit_due_evals()
         self._reload()
         # A run launched by an older Dojo recorded its runs, all submitted at launch, in its metadata.
         records = (self.metadata or {}).get(METADATA_KEY)
@@ -333,10 +331,13 @@ class TrainingRun(BaseModel):
                 poll = min(poll, deadline - time.monotonic())
                 if poll <= 0:
                     raise TimeoutError()
+            started = time.monotonic()
             try:
                 return self.function_call.get(timeout=poll)
             except TimeoutError:
-                pass
+                # Raised at once, it's the training call's own error, not the poll's end.
+                if time.monotonic() - started < poll / 2:
+                    raise
             self._submit_due_evals()
 
     def latest_checkpoint(self) -> "Checkpoint | None":
@@ -507,7 +508,10 @@ class TrainingRun(BaseModel):
         while pending:
             still_running: list[TrainingRun] = []
             for run in pending:
-                if run.done():
+                done = run.done()
+                # Each run's eval, if it has one, on the checkpoints saved meanwhile.
+                run._submit_due_evals()
+                if done:
                     run.close()
                 else:
                     still_running.append(run)
