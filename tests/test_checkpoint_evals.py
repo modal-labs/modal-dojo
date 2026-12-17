@@ -111,45 +111,103 @@ def dashboard(monkeypatch) -> str:
 
 @pytest.fixture
 def run(monkeypatch) -> _Run:
-    run = _Run([19, 39])
+    run = _Run([19, 39, 59, 79])
     monkeypatch.setattr(TrainingRun, "from_id", classmethod(lambda cls, run_id: run))
     return run
+
+
+class _Target:
+    """modal_evals.CustomTarget."""
+
+    def __init__(self, **fields) -> None:
+        self.fields = fields
+
+    def model_dump(self, mode: str) -> dict:
+        return {"kind": "custom", **self.fields}
+
+
+@pytest.fixture
+def evals(monkeypatch) -> SimpleNamespace:
+    """Modal Evals, with a deployed eval ``el-1`` that records the runs submitted to it."""
+    sdk = SimpleNamespace(target_param=None, looked_up=[], submitted=[], failing=set())
+
+    class _Release:
+        release_id = "el-1"
+
+        def __call__(self, *, source):
+            return SimpleNamespace(release_id="el-1", source=source)
+
+    def release(eval_id):
+        sdk.looked_up.append(eval_id)
+        return _Release()
+
+    def spawn(release, **request):
+        if request["name"] in sdk.failing:
+            raise RuntimeError("Modal Evals is unavailable")
+        sdk.submitted.append({"source": release.source, **request})
+        return SimpleNamespace(job_id=f"jb-{len(sdk.submitted)}")
+
+    monkeypatch.setattr(checkpoint_evals, "_release", release)
+    monkeypatch.setattr(
+        checkpoint_evals, "_target_param", lambda release: sdk.target_param
+    )
+    monkeypatch.setattr(checkpoint_evals, "_spawn", spawn)
+    monkeypatch.setattr(
+        checkpoint_evals,
+        "_modal_evals",
+        lambda: SimpleNamespace(CustomTarget=_Target, SecretKey=dict),
+    )
+    return sdk
 
 
 def test_checkpoint_names_count_steps_from_zero():
     assert checkpoint_evals.checkpoint_name(40) == "iter_0000039"
 
 
-def test_launch_submits_a_run_per_due_checkpoint_as_the_launcher(
-    monkeypatch, serving, run, dashboard
+def test_launch_records_how_to_evaluate_and_submits_nothing(
+    serving, run, dashboard, evals, capsys
 ):
-    submitted = []
+    config = _train_config(solver_params={"step": "{step}"}, source={"n": 2})
 
-    class _Release:
-        def __call__(self, *, source):
-            self.source = source
-            return self
+    checkpoint_evals.start(config, "run-1")
 
-        @property
-        def run(self):
-            def spawn(**request):
-                submitted.append({"source": self.source, **request})
-                return SimpleNamespace(job_id=f"jb-{len(submitted)}")
+    assert evals.submitted == [] and run.writes == []
+    assert serving["run-1"] == {
+        "model": "base",
+        "recipe": None,
+        "unauthenticated": True,
+        "api_key_secret": None,
+        "eval": {
+            "release_id": "el-1",
+            "target_param": None,
+            "every_n_steps": 40,
+            "after_step": 0,
+            "solver_params": {"step": "{step}"},
+            "scorer_params": None,
+            "source": {"n": 2},
+            "dashboard": dashboard,
+        },
+    }
+    assert "submitted once it's saved" in capsys.readouterr().out
 
-            return SimpleNamespace(spawn=spawn)
 
-    monkeypatch.setattr(checkpoint_evals, "_release", lambda config: _Release())
+def test_each_due_checkpoint_is_submitted_once_it_is_saved(
+    fake_volume, serving, run, dashboard, evals
+):
     config = _train_config(
         solver_params={"run": "{training_run_id}", "step": "{step}", "raw": "{{}}"},
         source={"checkpoint": "{checkpoint}"},
     )
-
     checkpoint_evals.start(config, "run-1")
 
-    # One run per due step, before any checkpoint exists, each filled in with its checkpoint.
+    # The run saves one more checkpoint between each two calls: steps 20, 40, 60, then 80.
+    for _ in range(4):
+        checkpoint_evals.submit_due("run-1")
+    checkpoint_evals.submit_due("run-1")
+
     assert [
         (r["name"], r["idempotency_key"], r["solver_params"], r["source"])
-        for r in submitted
+        for r in evals.submitted
     ] == [
         (
             "run-1 step 40",
@@ -164,8 +222,10 @@ def test_launch_submits_a_run_per_due_checkpoint_as_the_launcher(
             {"checkpoint": "iter_0000079"},
         ),
     ]
-    assert run.saved == []
-    assert run.metadata[checkpoint_evals.METADATA_KEY] == [
+    # Its solver serves the checkpoint itself, which starts as soon as the run does.
+    assert {r["readiness_timeout_seconds"] for r in evals.submitted} == {None}
+    saved = checkpoint_evals.saved_results("run-1")
+    assert checkpoint_evals.with_saved_results([], saved) == [
         {
             "checkpoint": "iter_0000039",
             "step": 40,
@@ -182,52 +242,99 @@ def test_launch_submits_a_run_per_due_checkpoint_as_the_launcher(
             "url": f"{dashboard}/jb-2",
         },
     ]
-    # In one write, so no handle on the run ever loads part of the list and writes it back over the rest.
-    assert len(run.writes) == 1
-    # What the solvers serve each checkpoint with.
-    assert serving["run-1"] == {
-        "model": "base",
-        "recipe": None,
-        "unauthenticated": True,
-    }
+    # The release is pinned when the run launches.
+    assert evals.looked_up == ["el-1", "el-1", "el-1"]
 
 
-def test_a_launch_that_fails_partway_records_the_runs_it_submitted(
-    monkeypatch, serving, run, dashboard
+def test_a_checkpoint_that_fails_to_submit_is_tried_again(
+    fake_volume, serving, run, dashboard, evals, capsys
 ):
-    class _Release:
-        def __call__(self, *, source):
-            return self
+    run.saves = [39]
+    checkpoint_evals.start(_train_config(), "run-1")
+    evals.failing = {"run-1 step 40"}
 
-        @property
-        def run(self):
-            def spawn(**request):
-                if request["name"].endswith("step 80"):
-                    raise RuntimeError("Modal Evals is unavailable")
-                return SimpleNamespace(job_id="jb-1")
+    checkpoint_evals.submit_due("run-1")
+    assert "will be retried: RuntimeError: Modal Evals is unavailable" in (
+        capsys.readouterr().out
+    )
+    assert checkpoint_evals.saved_results("run-1") == {}
 
-            return SimpleNamespace(spawn=spawn)
+    evals.failing = set()
+    checkpoint_evals.submit_due("run-1")
+    assert [r["name"] for r in evals.submitted] == ["run-1 step 40"]
+    assert list(checkpoint_evals.saved_results("run-1")["submitted"]) == ["40"]
 
-    monkeypatch.setattr(checkpoint_evals, "_release", lambda config: _Release())
 
-    with pytest.raises(RuntimeError, match="unavailable"):
-        checkpoint_evals.start(_train_config(), "run-1")
+def test_only_checkpoints_after_the_run_s_start_are_evaluated(
+    fake_volume, serving, run, dashboard, evals
+):
+    # A run that continues from another's checkpoints lists them too.
+    checkpoint_evals.start(_train_config(start_rollout_id=50), "run-1")
 
-    # Step 40's run exists, so the training run shows it.
-    assert run.metadata[checkpoint_evals.METADATA_KEY] == [
-        {
-            "checkpoint": "iter_0000039",
-            "step": 40,
-            "eval_id": "el-1",
-            "job_id": "jb-1",
-            "url": f"{dashboard}/jb-1",
-        }
-    ]
+    for _ in range(4):
+        checkpoint_evals.submit_due("run-1")
+
+    assert [r["name"] for r in evals.submitted] == ["run-1 step 80"]
+
+
+def test_a_run_launched_by_an_older_dojo_is_left_alone(fake_volume, serving, run):
+    # It submitted every due step when it launched.
+    serving["run-1"] = {"model": "base", "recipe": None, "unauthenticated": True}
+
+    checkpoint_evals.submit_due("run-1")
+    checkpoint_evals.submit_due("run-2")
+
+    assert run.saved == []
+
+
+def test_an_eval_that_takes_a_target_is_given_the_checkpoint_s_server(
+    monkeypatch, fake_volume, serving, run, dashboard, evals
+):
+    evals.target_param = "inference_target"
+    run.saves = [39]
+    launched = []
+
+    def launch(model, checkpoint, **settings):
+        launched.append((model, checkpoint.name, settings))
+        return _Deployment.model_construct(
+            app_name=settings["app_name"],
+            url="https://served.modal.run/",
+            served_model_name="base-model",
+            adapter_name=checkpoint.name,
+        )
+
+    monkeypatch.setattr(CustomDeployment, "launch", launch)
+    checkpoint_evals.start(
+        _train_config(unauthenticated=False, api_key_secret="eval-key"), "run-1"
+    )
+
+    checkpoint_evals.submit_due("run-1")
+
+    [(model, checkpoint, settings)] = launched
+    assert (model, checkpoint) == ("base", "iter_0000039")
+    assert {key: settings[key] for key in settings if key != "recipe"} == {
+        "app_name": "eval-run-1-40",
+        # The server checks the key itself, so Modal's proxy lets requests through.
+        "unauthenticated": True,
+        "adapter_by_default": True,
+        "api_key_secret": "eval-key",
+    }
+    [submitted] = evals.submitted
+    assert submitted["solver_params"]["inference_target"] == {
+        "kind": "custom",
+        "base_url": "https://served.modal.run/v1",
+        # The server applies the adapter to requests for the base model's name.
+        "model": "base-model",
+        "api_key": {"secret_name": "eval-key", "key": "DOJO_API_KEY"},
+    }
+    # The server starts cold once the run is submitted.
+    assert submitted["readiness_timeout_seconds"] == 60 * 60
 
 
 def test_a_solver_waits_for_its_checkpoint_and_the_run_s_cases_share_its_server(
     monkeypatch, serving, run
 ):
+    run.saves = [19, 39]
     serving["run-1"] = {"model": "base", "recipe": None, "unauthenticated": True}
     launched = []
 
@@ -236,7 +343,9 @@ def test_a_solver_waits_for_its_checkpoint_and_the_run_s_cases_share_its_server(
             (model, checkpoint.name, settings["app_name"], settings["unauthenticated"])
         )
         return _Deployment.model_construct(
-            app_name=settings["app_name"], url="https://served.modal.run"
+            app_name=settings["app_name"],
+            url="https://served.modal.run",
+            recipe=settings["recipe"],
         )
 
     monkeypatch.setattr(CustomDeployment, "launch", launch)
@@ -251,6 +360,7 @@ def test_a_solver_waits_for_its_checkpoint_and_the_run_s_cases_share_its_server(
 
 
 def test_a_checkpoint_the_run_never_saves_fails_its_run(serving, run):
+    run.saves = [19, 39]
     serving["run-1"] = {"model": "base", "recipe": None, "unauthenticated": True}
 
     with pytest.raises(
@@ -280,7 +390,7 @@ def test_a_case_whose_server_fails_frees_its_claim_and_a_lost_claim_is_taken_ove
         CustomDeployment,
         "launch",
         lambda model, checkpoint, **settings: _Deployment.model_construct(
-            app_name="eval-run-1-40"
+            app_name="eval-run-1-40", recipe=settings["recipe"]
         ),
     )
     # A case that claimed the server long ago and never recorded it.
@@ -293,7 +403,6 @@ def test_a_case_whose_server_fails_frees_its_claim_and_a_lost_claim_is_taken_ove
     [
         ({"save_interval": None}, "saves one only when training ends"),
         ({"save_interval": 30}, "isn't a multiple of recipe.save_interval=30"),
-        ({"num_epoch": 2}, "set recipe.num_rollout rather than num_epoch"),
         (
             {"num_rollout": 30},
             "no step between the run's start, step 0, and its end, step 30",
@@ -306,11 +415,14 @@ def test_a_case_whose_server_fails_frees_its_claim_and_a_lost_claim_is_taken_ove
         ({"extra_config": {"num_rollout": 30}}, "its end, step 30"),
         # Training saves only the steps after the one it starts from.
         ({"start_rollout_id": 90}, "the run's start, step 90, and its end, step 100"),
-        ({"load": "/checkpoints/run-0"}, "Set recipe.start_rollout_id"),
         ({"recipe": SimpleNamespace(min_containers=1)}, "min_containers=0"),
         (
             {"solver_params": {"endpoint": "{endpoint_url}"}},
             "can't fill in '{endpoint_url}'",
+        ),
+        (
+            {"api_key_secret": "eval-key"},
+            "sets both api_key_secret and unauthenticated",
         ),
     ],
 )
@@ -320,54 +432,84 @@ def test_launch_refuses_a_setting_that_could_never_evaluate(settings, message):
 
 
 @pytest.mark.parametrize(
-    ("settings", "steps"),
+    ("target_param", "settings", "message"),
     [
-        ({}, [40, 80]),
-        # The framework takes extra_config's values over the fields'.
-        ({"extra_config": {"num_rollout": 200}}, [40, 80, 120, 160, 200]),
-        ({"save_interval": None, "extra_config": {"save_interval": 20}}, [40, 80]),
-        # A run that starts after step 40 never saves it.
-        ({"start_rollout_id": 50}, [80]),
-        ({"load": "/checkpoints/run-0", "start_rollout_id": 0}, [40, 80]),
+        # Its target can't send Modal proxy credentials.
+        ("inference_target", {"unauthenticated": False}, "Set api_key_secret"),
+        (
+            "inference_target",
+            {"solver_params": {"inference_target": {"kind": "modal"}}},
+            r"sets solver_params\['inference_target'\]",
+        ),
+        # serve_checkpoint can't use an API key: its solver would have to send it.
+        (
+            None,
+            {"unauthenticated": False, "api_key_secret": "eval-key"},
+            "takes no inference target",
+        ),
     ],
 )
-def test_launch_submits_the_steps_training_saves(
-    monkeypatch, serving, run, dashboard, settings, steps
+def test_launch_refuses_a_setting_the_eval_can_t_use(
+    evals, target_param, settings, message
 ):
-    submitted = []
+    evals.target_param = target_param
 
-    class _Release:
-        def __call__(self, *, source):
-            return self
+    with pytest.raises(DojoConfigError, match=message):
+        checkpoint_evals.validate(_train_config(**settings))
 
-        @property
-        def run(self):
-            def spawn(**request):
-                submitted.append(request["name"])
-                return SimpleNamespace(job_id=f"jb-{len(submitted)}")
 
-            return SimpleNamespace(spawn=spawn)
+def test_launch_checks_the_api_key_secret_exists(monkeypatch, evals):
+    evals.target_param = "inference_target"
+    hydrated = []
 
-    monkeypatch.setattr(checkpoint_evals, "_release", lambda config: _Release())
-    config = _train_config(**settings)
+    class FakeSecret:
+        def __init__(self, name, required_keys):
+            self.name = name
+            hydrated.append((name, required_keys))
+
+        def hydrate(self):
+            if self.name == "missing":
+                raise modal.exception.NotFoundError("Secret 'missing' not found")
+
+    monkeypatch.setattr(modal.Secret, "from_name", FakeSecret)
+    config = _train_config(unauthenticated=False, api_key_secret="eval-key")
 
     checkpoint_evals.validate(config)
-    checkpoint_evals.start(config, "run-1")
+    assert hydrated == [("eval-key", ["DOJO_API_KEY"])]
+    with pytest.raises(DojoConfigError, match="modal secret create missing"):
+        checkpoint_evals.validate(
+            _train_config(unauthenticated=False, api_key_secret="missing")
+        )
 
-    assert submitted == [f"run-1 step {step}" for step in steps]
+
+def test_launch_takes_a_run_of_any_length(evals):
+    # Each checkpoint is submitted once saved, so the run's length needn't be known.
+    checkpoint_evals.validate(_train_config(num_epoch=2))
+    checkpoint_evals.validate(_train_config(load="/checkpoints/run-0"))
 
 
-def test_launch_looks_the_eval_up_before_training_starts(monkeypatch):
-    looked_up = []
-    monkeypatch.setattr(
-        checkpoint_evals, "_release", lambda config: looked_up.append(config.eval_id)
-    )
-
+def test_launch_looks_the_eval_up_before_training_starts(evals):
     checkpoint_evals.validate(
         _train_config(solver_params={"step": "{step}", "raw": "{{}}"})
     )
 
-    assert looked_up == ["el-1"]
+    assert evals.looked_up == ["el-1"]
+
+
+def test_an_eval_is_looked_up_by_release_id_or_name(monkeypatch):
+    found = []
+    sdk = SimpleNamespace(
+        Eval=SimpleNamespace(
+            from_id=lambda release_id: found.append(("id", release_id)),
+            from_name=lambda name: found.append(("name", name)),
+        )
+    )
+    monkeypatch.setattr(checkpoint_evals, "_modal_evals", lambda: sdk)
+
+    checkpoint_evals._release("el-1")
+    checkpoint_evals._release("harbor")
+
+    assert found == [("id", "el-1"), ("name", "harbor")]
 
 
 def test_launch_needs_the_eval_sdk(monkeypatch):
@@ -446,6 +588,120 @@ def test_evaluations_save_what_they_read_for_the_dashboard(fake_volume, monkeypa
     }
 
 
+def test_evaluations_submit_the_checkpoints_saved_since_and_read_them(
+    fake_volume, monkeypatch
+):
+    TrainingRun(
+        training_run_id="run",
+        modal_app_id="ap-run",
+        framework=Framework.SLIME,
+        config={"modal_eval": {"eval_id": "el-1", "every_n_steps": 40}},
+    ).save()
+
+    def submit_due(training_run_id):
+        saved = checkpoint_evals.saved_results(training_run_id)
+        vol_put(
+            MetadataStore.CHECKPOINT_EVAL_RESULTS,
+            training_run_id,
+            {**saved, "submitted": {"40": {"step": 40, "job_id": "jb-1"}}},
+        )
+
+    monkeypatch.setattr(checkpoint_evals, "submit_due", submit_due)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda command, **options: subprocess.CompletedProcess(
+            command, 0, stdout='{"status": "running", "cards": {}}', stderr=""
+        ),
+    )
+
+    read = TrainingRun.from_id("run").evaluations()
+
+    assert read == [{"step": 40, "job_id": "jb-1", "status": "running", "cards": {}}]
+    # Saving what's read keeps the record of what was submitted.
+    assert vol_get(MetadataStore.CHECKPOINT_EVAL_RESULTS, "run") == {
+        "submitted": {"40": {"step": 40, "job_id": "jb-1"}},
+        "jobs": {"jb-1": {"status": "running", "cards": {}}},
+    }
+
+
+class _Call:
+    """A training call that finishes after ``polls`` waits time out."""
+
+    def __init__(self, polls: int) -> None:
+        self.polls = polls
+        self.timeouts: list[float | None] = []
+
+    def get(self, timeout=None):
+        self.timeouts.append(timeout)
+        if len(self.timeouts) <= self.polls:
+            raise TimeoutError()
+        return {}
+
+
+@pytest.mark.parametrize(("config", "submits"), [({}, 0), (None, 3)])
+def test_waiting_on_a_run_submits_its_evals_as_checkpoints_are_saved(
+    fake_volume, monkeypatch, config, submits
+):
+    if config is None:
+        config = {"modal_eval": {"eval_id": "el-1", "every_n_steps": 40}}
+    run = TrainingRun(
+        training_run_id="run",
+        modal_app_id="ap-run",
+        framework=Framework.SLIME,
+        config=config,
+    )
+    run.save()
+    run._function_call = _Call(polls=2 if submits else 0)
+    submitted = []
+    monkeypatch.setattr(checkpoint_evals, "submit_due", submitted.append)
+
+    run.wait()
+
+    # Once after each minute training is still running, and once when it ends.
+    assert submitted == ["run"] * submits
+    if submits:
+        assert run._function_call.timeouts == [60.0] * 3
+    else:
+        assert run._function_call.timeouts == [None]
+
+
+def test_waiting_with_a_timeout_still_times_out(fake_volume, monkeypatch):
+    run = TrainingRun(
+        training_run_id="run",
+        modal_app_id="ap-run",
+        framework=Framework.SLIME,
+        config={"modal_eval": {"eval_id": "el-1", "every_n_steps": 40}},
+    )
+    run._function_call = _Call(polls=10**9)
+    monkeypatch.setattr(checkpoint_evals, "submit_due", lambda run_id: None)
+
+    with pytest.raises(TimeoutError, match=r"Timed out after 0\.01s"):
+        run.wait(timeout=0.01)
+
+
+def test_a_failure_to_submit_never_stops_waiting(fake_volume, monkeypatch, capsys):
+    run = TrainingRun(
+        training_run_id="run",
+        modal_app_id="ap-run",
+        framework=Framework.SLIME,
+        config={"modal_eval": {"eval_id": "el-1", "every_n_steps": 40}},
+    )
+    run.save()
+    run._function_call = _Call(polls=1)
+
+    def submit_due(run_id):
+        raise RuntimeError("Modal Evals is unavailable")
+
+    monkeypatch.setattr(checkpoint_evals, "submit_due", submit_due)
+
+    run.wait()
+
+    assert "couldn't submit the checkpoint evals: Modal Evals is unavailable" in (
+        capsys.readouterr().out
+    )
+
+
 def test_saved_results_join_their_records_by_job():
     records = [{"step": 40, "job_id": "jb-1"}, {"step": 80, "job_id": "jb-2"}, "x"]
     saved = {"jobs": {"jb-1": {"status": "succeeded", "cards": {}}, "jb-2": "x"}}
@@ -457,3 +713,18 @@ def test_saved_results_join_their_records_by_job():
     ]
     assert checkpoint_evals.with_saved_results(records, None) == records
     assert checkpoint_evals.with_saved_results(records, {"jobs": []}) == records
+
+
+def test_saved_results_add_the_runs_submitted_as_checkpoints_were_saved():
+    saved = {
+        "submitted": {
+            "80": {"step": 80, "job_id": "jb-2"},
+            "40": {"step": 40, "job_id": "jb-1"},
+        },
+        "jobs": {"jb-2": {"status": "running", "cards": {}}},
+    }
+
+    assert checkpoint_evals.with_saved_results([], saved) == [
+        {"step": 40, "job_id": "jb-1"},
+        {"step": 80, "job_id": "jb-2", "status": "running", "cards": {}},
+    ]

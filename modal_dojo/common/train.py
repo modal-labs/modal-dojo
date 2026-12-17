@@ -637,6 +637,12 @@ class TrainConfig:
             "lr": getattr(recipe, "lr", None),
             "global_batch_size": getattr(recipe, "global_batch_size", None),
         }
+        if self.eval is not None:
+            # Tells TrainingRun.wait() to submit the eval's runs as checkpoints are saved.
+            summary["modal_eval"] = {
+                "eval_id": self.eval.eval_id,
+                "every_n_steps": self.eval.every_n_steps,
+            }
 
         if isinstance(recipe, SlimeRecipe | MilesRecipe):
             from modal_dojo.common.launcher_utils import (
@@ -847,5 +853,5 @@ class TrainConfig:
             try:
                 checkpoint_evals.start(self, training_run_id)
             except Exception as exc:  # noqa: BLE001 - training is already running
-                print(f"WARNING: the checkpoint evals were not submitted: {exc}")
+                print(f"WARNING: the checkpoints will not be evaluated: {exc}")
         return launched

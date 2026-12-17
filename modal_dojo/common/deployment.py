@@ -217,6 +217,7 @@ class CustomDeployment(BaseModel):
         served_model_name: str | None = None,
         unauthenticated: bool = False,
         adapter_by_default: bool = False,
+        api_key_secret: str | None = None,
     ) -> "CustomDeployment":
         """Deploy ``model`` with an SGLang or vLLM serving recipe.
 
@@ -240,6 +241,12 @@ class CustomDeployment(BaseModel):
             adapter_by_default:
                 With a LoRA or PEFT checkpoint, apply its adapter to requests that
                 select none, for clients that can't name it in ``model``.
+            api_key_secret:
+                Name of a Modal Secret holding ``DOJO_API_KEY``. The server then
+                accepts only requests that send that key as ``Authorization:
+                Bearer``, for clients that can't send Modal proxy credentials;
+                pair it with ``unauthenticated=True``. ``chat`` and
+                ``wait_until_ready`` don't send it.
 
         Returns:
             The deployed ``CustomDeployment`` handle.
@@ -347,6 +354,7 @@ class CustomDeployment(BaseModel):
                 unauthenticated=unauthenticated,
                 lora_adapter=(adapter_name, adapter_path) if adapter_path else None,
                 adapter_by_default=adapter_by_default,
+                api_key_secret=api_key_secret,
             )
         elif isinstance(recipe, VllmRecipe):
             from modal_dojo.deploy_recipes.vllm_recipe.serve_vllm import (
@@ -362,6 +370,7 @@ class CustomDeployment(BaseModel):
                 checkpoints_volume=checkpoints_volume,
                 checkpoints_mount_path=checkpoints_mount_path,
                 unauthenticated=unauthenticated,
+                api_key_secret=api_key_secret,
             )
         else:
             raise DojoConfigError(f"Unsupported deploy recipe: {type(recipe).__name__}")

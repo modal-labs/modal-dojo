@@ -15,15 +15,35 @@ from typing import Any
 import modal
 
 SERVE_SPEC_ENV = "MODAL_DOJO_SERVE_SPEC"
+# The key of a deployment's API key in the Secret named by ``api_key_secret``.
+API_KEY_ENV = "DOJO_API_KEY"
 
 
 def _serve_spec() -> dict[str, Any]:
     return json.loads(os.environ[SERVE_SPEC_ENV])
 
 
+def api_key_secrets(api_key_secret: str | None) -> list[modal.Secret]:
+    """The Secret holding a deployment's API key, as ``API_KEY_ENV``, if it has one."""
+    if api_key_secret is None:
+        return []
+    return [modal.Secret.from_name(api_key_secret, required_keys=[API_KEY_ENV])]
+
+
+def _api_key(spec: dict[str, Any]) -> str | None:
+    """The key requests must send as ``Authorization: Bearer``, if the spec sets ``api_key``."""
+    if not spec.get("api_key"):
+        return None
+    key = os.environ.get(API_KEY_ENV)
+    if not key:
+        raise RuntimeError(f"The deployment's api_key_secret has no {API_KEY_ENV}")
+    return key
+
+
 class Server:
     """vLLM server. Spec keys: ``model_path``, ``served_model_name``,
-    ``port``, ``n_gpu``, ``extra_args``."""
+    ``port``, ``n_gpu``, ``extra_args``, and optionally ``api_key``, to
+    require ``API_KEY_ENV``'s value as a Bearer token."""
 
     @modal.enter()
     def startup(self):
@@ -53,7 +73,11 @@ class Server:
             *spec["extra_args"],
         ]
         print(*cmd)
-        subprocess.Popen(" ".join(cmd), shell=True)
+        env = os.environ.copy()
+        if api_key := _api_key(spec):
+            # vLLM reads the key from its environment, which keeps it off the command line.
+            env["VLLM_API_KEY"] = api_key
+        subprocess.Popen(" ".join(cmd), shell=True, env=env)
 
 
 class SGLangEndpoint:
@@ -62,10 +86,11 @@ class SGLangEndpoint:
     optionally ``request_model``, the ``model`` warmup requests send (a LoRA
     deployment's ``<served_model_name>:<adapter>``, so warmup runs the
     adapter's path), ``default_adapter``, an adapter a proxy on ``port``
-    applies to requests that select none, with SGLang one port above, and
+    applies to requests that select none, with SGLang one port above,
     ``rollout_server_args``, ``ServerArgs`` values
     filtered against this SGLang build's launch flags before ``server_args``
-    override them."""
+    override them, and ``api_key``, to require ``API_KEY_ENV``'s value as a
+    Bearer token."""
 
     @modal.enter()
     def start(self):
@@ -112,6 +137,10 @@ class SGLangEndpoint:
             dp=spec["dp"],
             extra_server_args=args,
         )
+        api_key = _api_key(spec)
+        if api_key:
+            # One argument, so a key that starts with "-" isn't read as a flag.
+            cmd.append(f"--api-key={api_key}")
         self.proc = start_server(cmd)
         wait_for_server_ready(
             self.proc,
@@ -128,6 +157,7 @@ class SGLangEndpoint:
             },
             successful_requests=2,
             request_timeout=60.0,
+            api_key=api_key,
         )
         if default_adapter:
             from modal_dojo.deploy_recipes.sglang_recipe._lora_proxy import serve

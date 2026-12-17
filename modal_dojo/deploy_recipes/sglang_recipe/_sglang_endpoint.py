@@ -15,7 +15,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Collection, Mapping
+from typing import Any, Collection, Mapping, Sequence
 
 # Operational flags that always apply, independent of the recipe.
 DEFAULT_OPERATIONAL_ARGS: dict[str, str] = {
@@ -202,9 +202,20 @@ def _load_chat_template(model_path: str) -> str:
     return template
 
 
+def redact_api_key(cmd: Sequence[str]) -> list[str]:
+    """``cmd`` with the value of any ``--api-key`` hidden, for printing."""
+    shown = list(cmd)
+    for i, arg in enumerate(shown):
+        if arg.startswith("--api-key="):
+            shown[i] = "--api-key=***"
+        elif arg == "--api-key" and i + 1 < len(shown):
+            shown[i + 1] = "***"
+    return shown
+
+
 def start_server(cmd: list[str]) -> subprocess.Popen:
     """Launch the SGLang server subprocess."""
-    print(f"[sglang] starting: {shlex.join(cmd)}")
+    print(f"[sglang] starting: {shlex.join(redact_api_key(cmd))}")
     return subprocess.Popen(cmd)
 
 
@@ -221,7 +232,7 @@ def wait_for_server_ready(
 
     while time.time() < deadline:
         if (rc := proc.poll()) is not None:
-            raise subprocess.CalledProcessError(rc, cmd=proc.args)
+            raise subprocess.CalledProcessError(rc, cmd=redact_api_key(proc.args))
         try:
             req = urllib.request.Request(url, method="GET")
             with urllib.request.urlopen(req, timeout=5.0) as resp:
@@ -240,10 +251,13 @@ def warmup_chat_completions(
     payload: Mapping[str, Any],
     successful_requests: int = 3,
     request_timeout: float = 30.0,
+    api_key: str | None = None,
 ) -> None:
     """Send a few chat-completion requests to warm caches and JIT."""
     url = f"http://127.0.0.1:{port}/v1/chat/completions"
     headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     body = json.dumps(dict(payload)).encode()
 
     for i in range(successful_requests):
