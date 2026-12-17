@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import shlex
 import subprocess
+import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -213,10 +215,24 @@ def redact_api_key(cmd: Sequence[str]) -> list[str]:
     return shown
 
 
-def start_server(cmd: list[str]) -> subprocess.Popen:
-    """Launch the SGLang server subprocess."""
+def start_server(cmd: list[str], *, hide: str | None = None) -> subprocess.Popen:
+    """Launch the SGLang server subprocess, with ``hide`` masked in its output."""
     print(f"[sglang] starting: {shlex.join(redact_api_key(cmd))}")
-    return subprocess.Popen(cmd)
+    if not hide:
+        return subprocess.Popen(cmd)
+    # SGLang logs its server_args, api_key included (newer releases redact it).
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    for source, sink in ((proc.stdout, sys.stdout), (proc.stderr, sys.stderr)):
+        threading.Thread(
+            target=_copy_masked, args=(source, sink, hide), daemon=True
+        ).start()
+    return proc
+
+
+def _copy_masked(source: Any, sink: Any, hide: str) -> None:
+    for line in iter(source.readline, b""):
+        sink.write(line.decode(errors="replace").replace(hide, "***"))
+        sink.flush()
 
 
 def wait_for_server_ready(

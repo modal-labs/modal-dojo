@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
+import time
 from unittest.mock import patch
 
 import pytest
@@ -89,6 +91,7 @@ def _start_sglang(monkeypatch, *, api_key: bool):
     ):
         server = serving.SGLangEndpoint()
         serving.SGLangEndpoint.__dict__["start"]._get_raw_f()(server)
+    assert start.call_args.kwargs["hide"] == (KEY if api_key else None)
     return start.call_args.args[0], warmup.call_args.kwargs
 
 
@@ -126,6 +129,27 @@ def test_the_key_is_never_printed(capsys, flag):
     assert popen.call_args.args[0] == cmd
     assert KEY not in capsys.readouterr().out
     assert KEY not in str(failed.value)
+
+
+def test_the_server_s_own_output_hides_the_key(capfd, monkeypatch):
+    # SGLang logs its server_args, api_key included.
+    monkeypatch.setenv("TEST_KEY", KEY)
+    script = (
+        "import os, sys; key = os.environ['TEST_KEY']; "
+        "print(f'api_key={key}'); print(f'{key}!', file=sys.stderr)"
+    )
+
+    proc = endpoint.start_server([sys.executable, "-c", script], hide=KEY)
+    proc.wait(timeout=30)
+    out = err = ""
+    deadline = time.monotonic() + 10
+    while "!" not in err and time.monotonic() < deadline:
+        time.sleep(0.05)
+        new_out, new_err = capfd.readouterr()
+        out, err = out + new_out, err + new_err
+    assert KEY not in out + err
+    assert "api_key=***" in out
+    assert "***!" in err
 
 
 def test_vllm_reads_the_key_from_its_environment(monkeypatch):

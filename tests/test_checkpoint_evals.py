@@ -705,8 +705,8 @@ def test_waiting_with_a_timeout_still_times_out(fake_volume, monkeypatch, clock)
 
     with pytest.raises(TimeoutError, match="Timed out after 600s"):
         run.wait(timeout=600)
-    # It polled every minute until the time was up.
-    assert run._function_call.timeouts == [60.0] * 10
+    # It polled every minute until the time was up, then checked once more.
+    assert run._function_call.timeouts == [60.0] * 10 + [0.0]
 
 
 def test_a_timeout_the_training_call_raises_ends_the_wait(fake_volume, monkeypatch):
@@ -800,3 +800,71 @@ def test_saved_results_add_the_runs_submitted_as_checkpoints_were_saved():
         {"step": 40, "job_id": "jb-1"},
         {"step": 80, "job_id": "jb-2", "status": "running", "cards": {}},
     ]
+
+
+def test_the_training_container_keeps_the_launcher_s_eval_flag(
+    fake_volume, monkeypatch
+):
+    # A run reloaded by id, after the container records its own config, still submits evals.
+    import asyncio
+
+    from modal_dojo.common import launcher_helpers
+
+    monkeypatch.setattr(launcher_helpers, "serialize_recipe_params", lambda *a, **k: {})
+    flag = {"eval_id": "el-1", "every_n_steps": 20}
+    TrainingRun(
+        training_run_id="run-flag",
+        modal_app_id="ap-1",
+        framework=Framework.SLIME,
+        config={"modal_eval": flag},
+    ).save()
+
+    asyncio.run(
+        launcher_helpers.init_training_run_record(
+            training_run_id="run-flag",
+            modal_app_id="ap-1",
+            modal_app_url="",
+            framework=Framework.SLIME,
+            initializing_status=None,
+            recipe=SimpleNamespace(metrics=None, lr=1e-6, global_batch_size=8),
+            model=None,
+            dataset=None,
+            eval_dataset=None,
+            dataset_path="",
+            eval_dataset_path=None,
+            metric_entity="",
+            framework_status_token="token",
+            checkpoint_dir="/checkpoints/run-flag",
+            checkpoints_volume_name="checkpoints",
+            checkpoints_mount_path="/checkpoints",
+        )
+    )
+
+    reloaded = TrainingRun.from_id("run-flag")
+    assert reloaded.config["modal_eval"] == flag
+    assert reloaded._has_checkpoint_evals()
+
+
+def test_waiting_with_no_time_left_returns_a_finished_run_s_result(
+    fake_volume, monkeypatch
+):
+    run = TrainingRun(
+        training_run_id="run-done",
+        modal_app_id="ap-1",
+        framework=Framework.SLIME,
+        config={"modal_eval": {"eval_id": "el-1", "every_n_steps": 1}},
+    )
+    monkeypatch.setattr(run, "_submit_due_evals", lambda: None)
+    run._function_call = SimpleNamespace(get=lambda timeout: "result")
+
+    assert run._await_result(0) == "result"
+
+
+def test_a_run_whose_settings_expired_warns_once(monkeypatch, capsys):
+    monkeypatch.setattr(checkpoint_evals, "_settings", lambda run_id: None)
+    monkeypatch.setattr(checkpoint_evals, "_warned_no_settings", set())
+
+    checkpoint_evals.submit_due("run-old")
+    checkpoint_evals.submit_due("run-old")
+
+    assert capsys.readouterr().out.count("will not be evaluated") == 1

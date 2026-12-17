@@ -175,7 +175,7 @@ def test_get_run_route_lists_the_eval_runs_submitted_as_checkpoints_were_saved(
         training_run_id="run-evals",
         modal_app_id="ap-evals",
         framework=Framework.SLIME,
-        config={},
+        config={"modal_eval": {"eval_id": "el-1", "every_n_steps": 40}},
     ).save()
     submitted = {"step": 40, "job_id": "jb-1", "url": "https://modal.com/x/jb-1"}
     metadata.vol_put(

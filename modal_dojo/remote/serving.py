@@ -141,7 +141,7 @@ class SGLangEndpoint:
         if api_key:
             # One argument, so a key that starts with "-" isn't read as a flag.
             cmd.append(f"--api-key={api_key}")
-        self.proc = start_server(cmd)
+        self.proc = start_server(cmd, hide=api_key)
         wait_for_server_ready(
             self.proc,
             port=port,

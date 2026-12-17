@@ -1200,14 +1200,16 @@ def fastapi_app():
         # Runs launched by an older Dojo record their eval runs in their metadata; newer
         # ones only in the results store, as each is submitted.
         evals = (record.get("metadata") or {}).get(METADATA_KEY)
-        try:
-            saved = await vol_get(
-                MetadataStore.CHECKPOINT_EVAL_RESULTS,
-                training_run_id,
-                is_async=True,
-            )
-        except KeyError:
-            saved = None
+        saved = None
+        if isinstance(evals, list) or (record.get("config") or {}).get("modal_eval"):
+            try:
+                saved = await vol_get(
+                    MetadataStore.CHECKPOINT_EVAL_RESULTS,
+                    training_run_id,
+                    is_async=True,
+                )
+            except KeyError:
+                pass
         evals = with_saved_results(evals if isinstance(evals, list) else [], saved)
         if evals:
             record["metadata"] = {**(record.get("metadata") or {}), METADATA_KEY: evals}

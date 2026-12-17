@@ -429,6 +429,9 @@ def _submit(
     }
 
 
+_warned_no_settings: set[str] = set()
+
+
 def submit_due(training_run_id: str) -> None:
     """Submit the eval's run on each due checkpoint the run has saved, unless one was submitted.
 
@@ -439,6 +442,13 @@ def submit_due(training_run_id: str) -> None:
 
     settings = _settings(training_run_id)
     if settings is None:
+        if training_run_id not in _warned_no_settings:
+            _warned_no_settings.add(training_run_id)
+            print(
+                f"WARNING: run {training_run_id}'s checkpoints will not be evaluated: "
+                f"its eval settings are gone from the {SERVING_DICT!r} Modal Dict "
+                "(entries expire after 7 days unread)."
+            )
         return
     evaluation = settings["eval"]
     submitted = saved_results(training_run_id).get("submitted") or {}

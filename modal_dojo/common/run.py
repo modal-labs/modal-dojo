@@ -328,15 +328,13 @@ class TrainingRun(BaseModel):
         while True:
             poll = EVAL_SUBMIT_POLL_S
             if deadline is not None:
-                poll = min(poll, deadline - time.monotonic())
-                if poll <= 0:
-                    raise TimeoutError()
+                poll = max(0.0, min(poll, deadline - time.monotonic()))
             started = time.monotonic()
             try:
                 return self.function_call.get(timeout=poll)
             except TimeoutError:
                 # Raised at once, it's the training call's own error, not the poll's end.
-                if time.monotonic() - started < poll / 2:
+                if poll == 0 or time.monotonic() - started < poll / 2:
                     raise
             self._submit_due_evals()
 
