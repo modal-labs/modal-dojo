@@ -3,7 +3,7 @@ from modal_dojo.train_recipes.slime_recipe.recipe import SlimeRecipe
 
 
 def test_kernel_cache_mounts_the_triton_cache_volume(monkeypatch):
-    monkeypatch.setattr(shared.Volume, "from_name", lambda name, **_: name)
+    monkeypatch.setattr(shared, "dojo_volume", lambda name: name)
     _, _, volumes = shared.create_training_volumes(None, volume_prefix="run")
     assert "/root/.triton/cache" not in volumes
     _, _, volumes = shared.create_training_volumes(
