@@ -125,6 +125,9 @@ class DatasetConfig(ABC):
             )
 
 
+_SFT_REPLAY_PROMPT_KEY = "_dojo_sft_replay_prompt"
+
+
 class _SftDataset(DatasetConfig):
     def __init__(
         self,
@@ -145,6 +148,10 @@ class _SftDataset(DatasetConfig):
             raise DojoConfigError(
                 "HarborTasks is not supported with loss_type='sft_loss'"
             )
+        if pretokenized and metadata_key == _SFT_REPLAY_PROMPT_KEY:
+            raise DojoConfigError(
+                f"metadata_key {metadata_key!r} is reserved for SFT token replay"
+            )
         self._inner = inner
         self._pretokenized = pretokenized
         self._metadata_key = metadata_key
@@ -157,10 +164,15 @@ class _SftDataset(DatasetConfig):
     def cache_key(self) -> str | None:
         key = self._inner.cache_key()
         if key is not None and self._pretokenized:
-            return f"{key}:sft-replay-v1:{self._metadata_key}"
+            return f"{key}:sft-replay-v2:{self._metadata_key}"
         return None if key is None else f"{key}:sft"
 
     def input_key(self) -> str:
+        # Replay reads only the token metadata. Its placeholder prompt gets a
+        # column of its own, since a raw dataset's input column is arbitrary
+        # and may even be the metadata column.
+        if self._pretokenized:
+            return _SFT_REPLAY_PROMPT_KEY
         return self._inner.input_key()
 
     def label_key(self) -> str | None:
@@ -178,7 +190,7 @@ class _SftDataset(DatasetConfig):
                     raise DojoConfigError(f"SFT row {index}: {exc}") from exc
                 # Miles' processors need a nonempty conversation even though
                 # replay uses only the token metadata, with chat templating off.
-                yield {**row, input_key: [{"role": "user", "content": ""}]}
+                yield {**row, self.input_key(): [{"role": "user", "content": ""}]}
                 continue
             messages = row.get(input_key)
             if messages is None:

@@ -32,6 +32,9 @@ from modal_dojo.train_recipes.miles_recipe.inkling import Inkling_Small_Recipe
 from modal_dojo.train_recipes.miles_recipe.moonlight_16b_a3b import (
     Moonlight_16B_A3B_Recipe,
 )
+from modal_dojo.train_recipes.miles_recipe.qwen3_8_27b import (
+    Qwen3_8_27B_Miles_LoRA_Recipe,
+)
 from modal_dojo.train_recipes.miles_recipe.qwen3_5_4b import (
     Qwen3_5_4B_Miles_Recipe,
 )
@@ -313,11 +316,52 @@ def test_miles_preserves_custom_rollout_after_materialization(
                 recipe, None, str(tmp_path), yaml_config_fields=("extra_config",)
             )
         args = recipe.cli_args()
+        # Miles applies the YAML last; the CLI repeats it so Miles registers
+        # the same function's arguments while parsing.
+        assert args[args.index("--rollout-function-path") + 1] == path
         if native_override:
-            assert "--rollout-function-path" not in args
             assert recipe._escape_hatch_values()["rollout_function_path"] == path
-        else:
-            assert args[args.index("--rollout-function-path") + 1] == path
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"rollout_function": "harness.sft_rollout.generate_rollout"},
+        {"extra_config": {"rollout_function_path": "harness.sft.generate_rollout"}},
+    ],
+)
+def test_miles_pretokenized_conflicts_with_custom_rollout(kwargs) -> None:
+    recipe = MilesRecipe(loss_type="sft_loss", loss_mask_type="pretokenized", **kwargs)
+    # The launcher's dataset choice and the emitted rollout function share this check.
+    with pytest.raises(DojoConfigError, match="pretokenized"):
+        recipe._sft_replays_tokens()
+    with pytest.raises(DojoConfigError, match="pretokenized"):
+        recipe.cli_args()
+
+
+def test_miles_qwen3_8_sft_needs_replay_and_disables_fully_async(tmp_path) -> None:
+    import yaml
+
+    with pytest.raises(DojoConfigError, match="qwen3_5"):
+        Qwen3_8_27B_Miles_LoRA_Recipe(loss_type="sft_loss").cli_args()
+    rl_args = Qwen3_8_27B_Miles_LoRA_Recipe().cli_args()
+    assert "--fully-async" in rl_args
+    recipe = Qwen3_8_27B_Miles_LoRA_Recipe(
+        loss_type="sft_loss", loss_mask_type="pretokenized"
+    )
+    for materialized in (False, True):
+        if materialized:
+            prepare_launch_config(
+                recipe, None, str(tmp_path), yaml_config_fields=("extra_config",)
+            )
+            with open(recipe.extra_config) as stream:
+                assert yaml.safe_load(stream)["fully_async"] is False
+        args = recipe.cli_args()
+        assert "--fully-async" not in args
+        assert (
+            args[args.index("--rollout-function-path") + 1]
+            == "modal_dojo.frameworks.miles.sft_rollout.generate_rollout"
+        )
 
 
 def test_miles_qwen35_sft_allows_harness_token_replay() -> None:

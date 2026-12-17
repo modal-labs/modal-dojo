@@ -4,7 +4,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from modal_dojo.common.dataset import DatasetConfig, _SftDataset
+from modal_dojo.common.dataset import (
+    _SFT_REPLAY_PROMPT_KEY,
+    DatasetConfig,
+    HuggingFaceDataset,
+    _SftDataset,
+)
 from modal_dojo.common.errors import DojoConfigError
 from modal_dojo.common.sft_replay import validate_pretokenized
 from modal_dojo.frameworks.miles.sft_rollout import generate_rollout
@@ -53,8 +58,11 @@ def test_materialize_and_replay_exact_tokens_without_a_tokenizer(
     dataset.validate_written(str(path))
     row = json.loads(path.read_text())
     assert row[metadata_key] == metadata
-    assert row["messages"] == [{"role": "user", "content": ""}]
-    sample = SimpleNamespace(prompt=row["messages"], metadata=row[metadata_key])
+    assert row[_SFT_REPLAY_PROMPT_KEY] == [{"role": "user", "content": ""}]
+    assert dataset.input_key() == _SFT_REPLAY_PROMPT_KEY
+    sample = SimpleNamespace(
+        prompt=row[_SFT_REPLAY_PROMPT_KEY], metadata=row[metadata_key]
+    )
     # Miles can return the same source row in later epochs; replay must not mutate it.
     for _ in range(2):
         ((result,),) = replay(sample, max_seq_len=6)
@@ -64,6 +72,30 @@ def test_materialize_and_replay_exact_tokens_without_a_tokenizer(
         assert result.metadata == {"id": "row-1"}
         assert result.reward == 0 and result.response == ""
         assert sample.metadata == metadata and not hasattr(sample, "tokens")
+
+
+@pytest.mark.parametrize("input_column", ["metadata", "text"])
+def test_raw_replay_keeps_the_input_column(monkeypatch, tmp_path, input_column):
+    metadata = {"input_ids": [5, 6, 7], "loss_mask": [0, 1, 1]}
+    source = {"metadata": metadata, "text": "kept"}
+    inner = HuggingFaceDataset(
+        "org/tokens", input_column=input_column, input_format="raw"
+    )
+    monkeypatch.setattr(inner, "_load_hf_dataset", lambda: [source])
+    dataset = _SftDataset(inner, pretokenized=True)
+    path = tmp_path / "train.jsonl"
+    dataset.write(str(path))
+    dataset.validate_written(str(path))
+    row = json.loads(path.read_text())
+    assert row["metadata"] == metadata and row["text"] == "kept"
+    assert row[dataset.input_key()] == [{"role": "user", "content": ""}]
+
+
+def test_replay_metadata_key_cannot_be_the_prompt_column():
+    with pytest.raises(DojoConfigError, match="reserved"):
+        _SftDataset(
+            TokenRows({}), pretokenized=True, metadata_key=_SFT_REPLAY_PROMPT_KEY
+        )
 
 
 @pytest.mark.parametrize(

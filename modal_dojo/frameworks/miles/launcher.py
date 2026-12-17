@@ -390,7 +390,7 @@ def build_miles_app(
         sft_config = miles._escape_hatch_values()
         dataset = _SftDataset(
             dataset,
-            pretokenized=miles._pretokenized_sft,
+            pretokenized=miles._sft_replays_tokens(),
             metadata_key=sft_config.get("metadata_key", "metadata"),
         )
     dataset_path = MilesRecipe._resolve_data_paths(dataset)

@@ -287,13 +287,15 @@ class MilesRecipe(BaseTrainRecipe):
             Chat-template loss mask for SFT. Miles choices are ``qwen``,
             ``qwen3``, and ``distill_qwen`` (upstream default ``qwen``).
             Emitted only under ``sft_loss`` when not the default. Miles has
-            no ``qwen3_5`` mask; presets that need it raise under SFT.
+            no ``qwen3_5`` mask, so presets that need it raise under SFT
+            unless rows are pretokenized or ``rollout_function`` builds the
+            samples itself.
             Use ``pretokenized`` to replay every row's ``metadata.input_ids``
             and equally long binary ``metadata.loss_mask`` without a tokenizer.
             The first mask entry must be 0 and at least one must be 1.
-            This also works for models without native Miles loss masks.
             For example, a row can be ``{"metadata": {"input_ids": [5, 6, 7],
             "loss_mask": [0, 1, 1]}}``; no prompt or label text is needed.
+            ``pretokenized`` cannot be combined with ``rollout_function``.
         num_epoch:
             Passes over the dataset. Replaces ``num_rollout`` when set.
         use_tis:
@@ -793,6 +795,29 @@ class MilesRecipe(BaseTrainRecipe):
         mode = super()._escape_hatch_values().get("loss_mask_type", self.loss_mask_type)
         return self.loss_type == "sft_loss" and mode == "pretokenized"
 
+    def _custom_sft_rollout(self, default: Any = None) -> Any:
+        """The caller's own rollout function, which SFT uses in place of Miles'."""
+        hatch = super()._escape_hatch_values()
+        return hatch.get("rollout_function_path") or hatch.get(
+            "rollout_function", default
+        )
+
+    def _sft_replays_tokens(self) -> bool:
+        """Whether SFT replays ``metadata`` tokens with Dojo's rollout function.
+
+        The launcher validates the dataset for replay from this answer, and
+        ``_fields`` selects the rollout function from it, so the two agree.
+        """
+        if not self._pretokenized_sft:
+            return False
+        if custom := self._custom_sft_rollout(self.rollout_function):
+            raise DojoConfigError(
+                "loss_mask_type='pretokenized' replays tokens with Modal Dojo's "
+                f"own rollout function, but rollout_function is set to {custom!r}. "
+                "Remove one: the custom function must build its own samples."
+            )
+        return True
+
     def _escape_hatch_values(self) -> dict[str, Any]:
         """Derive trainer-only SFT settings without changing the RL preset."""
         cfg = dict(super()._escape_hatch_values())
@@ -813,6 +838,10 @@ class MilesRecipe(BaseTrainRecipe):
             )
             if cfg.get("lora_rank", self.lora_rank):
                 cfg["lora_train_only"] = True
+            if cfg.get("fully_async", getattr(self, "fully_async", False)):
+                # SFT starts no rollout engines to keep generating, and Miles
+                # rejects --fully-async alongside the SFT rollout function.
+                cfg["fully_async"] = False
             # False emits no CLI flag, but Miles defaults to shuffling.
             cfg.setdefault("rollout_shuffle", self.rollout_shuffle)
         return cfg
@@ -1048,10 +1077,8 @@ class MilesRecipe(BaseTrainRecipe):
                 )
             )
         overrides = self._escape_hatch_values()
-        pretokenized = self._pretokenized_sft
-        custom_rollout = overrides.get("rollout_function_path") or overrides.get(
-            "rollout_function", fields.get("rollout_function")
-        )
+        pretokenized = self._sft_replays_tokens()
+        custom_rollout = self._custom_sft_rollout(fields.get("rollout_function"))
         if (
             self.loss_type == "sft_loss"
             and not self.sft_supported
@@ -1108,9 +1135,11 @@ class MilesRecipe(BaseTrainRecipe):
             if src in _HOOK_WRAPPER_PATHS:
                 out[dst] = _HOOK_WRAPPER_PATHS[src]
                 continue
-            if src == "rollout_function" and dst in overrides:
-                # Preserve a harness's native YAML override without emitting a
-                # competing CLI flag, which Miles reads first.
+            if src == "rollout_function" and overrides.get(dst):
+                # Miles applies the YAML after parsing the CLI, so its value
+                # wins regardless. Repeat it here because Miles registers the
+                # rollout function's own arguments from the CLI path first.
+                out[dst] = overrides[dst]
                 continue
             if path := self._path_or_callable_path(fields.get(src)):
                 out[dst] = path
