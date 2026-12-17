@@ -423,6 +423,8 @@ class TrainingRun(BaseModel):
                 try:
                     payload = self._await_result(timeout)
                 except TimeoutError as exc:
+                    # The checkpoints saved since the last poll, before the caller gives up.
+                    self._submit_due_evals()
                     if not str(exc):
                         exc.args = (
                             f"Timed out after {timeout}s waiting for "

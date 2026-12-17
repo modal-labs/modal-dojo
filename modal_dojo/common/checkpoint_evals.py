@@ -155,10 +155,15 @@ def _target_param(release: Any) -> str | None:
     """The release's inference-target parameter, which Dojo fills in with each checkpoint's server."""
     # The SDK has no public way to read a release's parameters.
     from google.protobuf.json_format import MessageToDict
+
+    try:
+        from modal_evals.targets import inference_target_params
+    except ImportError:
+        # An SDK from before inference targets: its evals serve their own checkpoints.
+        return None
     from modal_evals.client import FlashEvalClient
     from modal_evals.modal_client import synchronizer
     from modal_evals.proto import flash_eval_api_pb2 as api
-    from modal_evals.targets import inference_target_params
 
     async def schema() -> dict[str, Any]:
         async with FlashEvalClient.open(release._server) as client:
@@ -446,8 +451,8 @@ def submit_due(training_run_id: str) -> None:
             _warned_no_settings.add(training_run_id)
             print(
                 f"WARNING: run {training_run_id}'s checkpoints will not be evaluated: "
-                f"its eval settings are gone from the {SERVING_DICT!r} Modal Dict "
-                "(entries expire after 7 days unread)."
+                f"its eval settings aren't in the {SERVING_DICT!r} Modal Dict (launch "
+                "couldn't record them, or they expired: entries do after 7 days unread)."
             )
         return
     evaluation = settings["eval"]

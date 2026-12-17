@@ -360,6 +360,33 @@ def test_a_solver_waits_for_its_checkpoint_and_the_run_s_cases_share_its_server(
     assert second.url == first.url == "https://served.modal.run"
 
 
+@pytest.mark.parametrize("launched_by", ["this Dojo", "an older Dojo"])
+def test_a_private_eval_s_servers_stay_behind_proxy_auth(
+    monkeypatch, serving, run, dashboard, evals, launched_by
+):
+    # A solver that serves its checkpoint, on a run launched with neither unauthenticated
+    # nor api_key_secret, by this Dojo or one from before evals were submitted on save.
+    if launched_by == "this Dojo":
+        checkpoint_evals.start(_train_config(unauthenticated=False), "run-1")
+    else:
+        serving["run-1"] = {"model": "base", "recipe": None, "unauthenticated": False}
+    launched = []
+
+    def launch(model, checkpoint, **settings):
+        launched.append(settings)
+        return _Deployment.model_construct(
+            app_name=settings["app_name"], recipe=settings["recipe"]
+        )
+
+    monkeypatch.setattr(CustomDeployment, "launch", launch)
+
+    serve_checkpoint("run-1", 40)
+
+    assert launched[0]["unauthenticated"] is False
+    assert launched[0]["api_key_secret"] is None
+    assert launched[0]["adapter_by_default"] is True
+
+
 def test_a_checkpoint_the_run_never_saves_fails_its_run(serving, run):
     run.saves = [19, 39]
     serving["run-1"] = {"model": "base", "recipe": None, "unauthenticated": True}
@@ -701,12 +728,15 @@ def test_waiting_with_a_timeout_still_times_out(fake_volume, monkeypatch, clock)
         config={"modal_eval": {"eval_id": "el-1", "every_n_steps": 40}},
     )
     run._function_call = _Call(polls=10**9, clock=clock)
-    monkeypatch.setattr(checkpoint_evals, "submit_due", lambda run_id: None)
+    submitted = []
+    monkeypatch.setattr(checkpoint_evals, "submit_due", submitted.append)
 
     with pytest.raises(TimeoutError, match="Timed out after 600s"):
         run.wait(timeout=600)
     # It polled every minute until the time was up, then checked once more.
     assert run._function_call.timeouts == [60.0] * 10 + [0.0]
+    # After each poll, and for the checkpoints saved in the last one.
+    assert len(submitted) == 11
 
 
 def test_a_timeout_the_training_call_raises_ends_the_wait(fake_volume, monkeypatch):
@@ -868,3 +898,11 @@ def test_a_run_whose_settings_expired_warns_once(monkeypatch, capsys):
     checkpoint_evals.submit_due("run-old")
 
     assert capsys.readouterr().out.count("will not be evaluated") == 1
+
+
+def test_an_sdk_from_before_inference_targets_serves_evals_from_their_solver(
+    monkeypatch,
+):
+    monkeypatch.setitem(sys.modules, "modal_evals.targets", None)
+
+    assert checkpoint_evals._target_param(SimpleNamespace(release_id="el-1")) is None
