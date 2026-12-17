@@ -32,3 +32,10 @@ class DeepSeek_V4_1_Flash_LoRA(DeepSeek_V4_1_Flash):
 
     model_name = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
     revision = "1bae0e1088993b9b82de08f59de5be5a34e42170"
+
+
+class DeepSeek_V4_1_Flash_1214_LoRA(DeepSeek_V4_1_Flash):
+    """Pinned 1214 release: the 1017 architecture, tokenizer and prompt format with new weights."""
+
+    model_name = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+    revision = "1589ebaad349c28fa53ee02584ff0b48c1728522"

@@ -88,9 +88,11 @@ _LINE_INJECTIONS: list[tuple[str, str, str, re.Pattern[str]]] = [
         "weight_sync",
         "rollout_id",
         re.compile(
-            r"^(?P<indent>[ \t]*)(?P<line>await (?:actor_model\.update_weights\("
-            r"rollout_id=rollout_id\)|update_weights\(args, actor_model, "
-            r"rollout_executor, inference_controller, rollout_id=rollout_id\)))[ \t]*$",
+            r"^(?P<indent>[ \t]*)(?P<line>(?:serving = )?await "
+            r"(?:actor_model\.update_weights\(rollout_id=rollout_id\)|"
+            r"update_weights\(args, actor_model, "
+            r"rollout_executor, inference_controller, rollout_id=rollout_id\)|"
+            r"update_weights\())[ \t]*$",
             re.MULTILINE,
         ),
     ),
@@ -103,6 +105,10 @@ _CHECKPOINT_SAVE_PATTERN = re.compile(
     r"[ \t\r\n]*rollout_id,[ \t\r\n]*args\.save_interval,"
     r"[ \t\r\n]*num_rollout_per_epoch,[ \t\r\n]*args\.num_rollout"
     r"[ \t\r\n]*\)):)",
+    re.MULTILINE,
+)
+_CHECKPOINT_SAVE_FALLBACK_PATTERN = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<guard>async def save\(rollout_id,[^\n]*\):)",
     re.MULTILINE,
 )
 
@@ -154,6 +160,10 @@ def _patch_file(path: Path) -> None:
         src, count = _CHECKPOINT_SAVE_PATTERN.subn(
             _checkpoint_save_replacement, src, count=1
         )
+        if count == 0:
+            src, count = _CHECKPOINT_SAVE_FALLBACK_PATTERN.subn(
+                _checkpoint_save_replacement, src, count=1
+            )
         if count == 0:
             failed.append("checkpoint save")
 
