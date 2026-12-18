@@ -114,7 +114,7 @@ export async function fetchRunRollouts(trainingRunId, { signal } = {}) {
     `${SERVER}/runs/${encodeURIComponent(trainingRunId)}/rollouts`,
     { signal },
   );
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error(await getErrorFromResponse(res));
   const data = await res.json();
   if (!Array.isArray(data)) return [];
   return data
@@ -125,7 +125,8 @@ export async function fetchRunRollouts(trainingRunId, { signal } = {}) {
       total: Number(item.total) || 0,
       episode_count:
         item.episode_count == null ? null : Number(item.episode_count) || 0,
-      mean: typeof item.mean === "number" ? item.mean : Number(item.mean) || 0,
+      mean: item.mean == null ? null : Number(item.mean),
+      reward_source: item.reward_source ?? null,
       reward_stats:
         item.reward_stats && typeof item.reward_stats === "object" ? item.reward_stats : null,
       rollout_time: Number.isFinite(Number(item.rollout_time))
@@ -145,38 +146,6 @@ export async function fetchRollout(trainingRunId, rolloutId) {
   return await res.json();
 }
 
-// Historical Modal logs for a run, served from the durable storage.
-//
-// Returns the newest `maxLines` lines within the (since, until] window, oldest
-// first, plus a `nextUntil` cursor for paging further back through history.
-// When omitted, `maxLines` defaults to 100 on the server.
-// `since` defaults to the run's start (then creation time or the Unix epoch);
-// `until` defaults to the run's end/completion time, or now when unavailable.
-export async function fetchRunLogs(
-  trainingRunId,
-  { since, until, maxLines, search, signal } = {},
-) {
-  const params = new URLSearchParams();
-  if (since != null && since !== "") params.set("since", String(since));
-  if (until != null && until !== "") params.set("until", String(until));
-  if (maxLines != null) params.set("max_lines", String(maxLines));
-  if (search) params.set("search", search);
-  const qs = params.toString();
-  const res = await fetch(
-    `${SERVER}/runs/${encodeURIComponent(trainingRunId)}/logs` + (qs ? `?${qs}` : ""),
-    { signal },
-  );
-  if (!res.ok) {
-    throw new Error(await getErrorFromResponse(res));
-  }
-  const data = await res.json();
-  return {
-    logs: Array.isArray(data.logs) ? data.logs : [],
-    hasMore: !!data.has_more,
-    nextUntil: data.next_until ?? null,
-  };
-}
-
 // Per-step advantage distribution summaries (one row per training step, each
 // carrying that step's overall stats + quantiles). Drives the fan chart that
 // shows how the advantage distribution shifts/spreads over training.
@@ -185,7 +154,7 @@ export async function fetchRunAdvantages(trainingRunId, { signal } = {}) {
     `${SERVER}/runs/${encodeURIComponent(trainingRunId)}/advantages`,
     { signal },
   );
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error(await getErrorFromResponse(res));
   const data = await res.json();
   if (!Array.isArray(data)) return [];
   return data

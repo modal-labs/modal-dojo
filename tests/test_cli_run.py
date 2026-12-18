@@ -13,7 +13,6 @@ from modal_dojo.cli import run as run_module
 class FakeDashboardClient:
     payload: object = []
     payloads: dict[str, object] = {}
-    streams: dict[str, list[tuple[str, str]]] = {}
     not_found_paths: set[str] = set()
     requests: list[tuple[str, dict[str, object]]] = []
     timeouts: list[tuple[str, float | None]] = []
@@ -31,18 +30,11 @@ class FakeDashboardClient:
             raise not_found_error
         return self.payloads.get(path, self.payload)
 
-    def iter_event_stream(self, path, *, params=None, not_found_error=None):
-        self.requests.append((path, params))
-        if path in self.not_found_paths and not_found_error is not None:
-            raise not_found_error
-        yield from self.streams.get(path, [])
-
 
 @pytest.fixture(autouse=True)
 def fake_dashboard(monkeypatch):
     FakeDashboardClient.payload = []
     FakeDashboardClient.payloads = {}
-    FakeDashboardClient.streams = {}
     FakeDashboardClient.not_found_paths = set()
     FakeDashboardClient.requests = []
     FakeDashboardClient.timeouts = []
@@ -295,170 +287,6 @@ def test_run_params_supports_non_slime_frameworks():
     assert result.exit_code == 0
     assert json.loads(result.stdout) == params
     assert FakeDashboardClient.requests == [("/api/runs/run-1", None)]
-
-
-def test_run_logs_help_documents_modes_and_filters():
-    result = CliRunner().invoke(cli_module.entrypoint_cli, ["run", "logs", "--help"])
-
-    assert result.exit_code == 0
-    assert "Show logs for a training run." in result.stdout
-    for flag in ("--follow", "--since", "--until", "--tail", "--search", "--json"):
-        assert flag in result.stdout
-    assert "RUN_ID" in result.stdout
-    assert "modal-dojo run logs brave-falcon-3fa8 --follow" in result.stdout
-
-
-def test_run_logs_fetches_recent_filtered_entries():
-    FakeDashboardClient.payload = {
-        "logs": [
-            {"task_id": "task-1", "line": "first\n", "fd": 1, "ts": 100.0},
-            {"task_id": "task-1", "line": "second\n", "fd": 1, "ts": 101.0},
-        ],
-        "has_more": False,
-        "next_until": None,
-    }
-
-    result = CliRunner().invoke(
-        cli_module.entrypoint_cli,
-        [
-            "run",
-            "logs",
-            "run-1",
-            "--since",
-            "30m",
-            "--until",
-            "2026-07-28T12:00:00Z",
-            "--tail",
-            "25",
-            "--search",
-            "worker",
-        ],
-    )
-
-    assert result.exit_code == 0
-    assert result.stdout == "first\nsecond\n"
-    assert FakeDashboardClient.requests == [
-        (
-            "/api/runs/run-1/logs",
-            {
-                "since": "30m",
-                "until": "2026-07-28T12:00:00Z",
-                "max_lines": 25,
-                "search": "worker",
-            },
-        )
-    ]
-
-
-def test_run_logs_json_preserves_entries_and_pagination():
-    logs = [{"task_id": "task-1", "line": "hello", "fd": 1, "ts": 100.0}]
-    FakeDashboardClient.payload = {
-        "logs": logs,
-        "has_more": True,
-        "next_until": 99.5,
-    }
-
-    result = CliRunner().invoke(
-        cli_module.entrypoint_cli,
-        ["run", "logs", "run-1", "-j"],
-    )
-
-    assert result.exit_code == 0
-    assert json.loads(result.stdout) == {
-        "logs": logs,
-        "has_more": True,
-        "next_until": 99.5,
-    }
-    assert "older logs are available with --until 99.5" in result.stderr
-    assert FakeDashboardClient.requests[0][1]["max_lines"] == 100
-
-
-def test_run_logs_warns_when_human_output_is_truncated():
-    FakeDashboardClient.payload = {
-        "logs": [{"task_id": "task-1", "line": "hello"}],
-        "has_more": True,
-        "next_until": None,
-    }
-
-    result = CliRunner().invoke(
-        cli_module.entrypoint_cli,
-        ["run", "logs", "run-1"],
-    )
-
-    assert result.exit_code == 0
-    assert result.stdout == "hello\n"
-    assert "showing the newest 1 logs; older logs are available" in result.stderr
-
-
-def test_run_logs_follow_streams_lines_until_done():
-    FakeDashboardClient.streams["/api/runs/run-1/logs/stream"] = [
-        ("message", '{"task_id":"task-1","line":"hello\\n","ts":100}'),
-        ("dropped", '{"dropped":2}'),
-        ("reconnect", '{"reason":"temporary error"}'),
-        ("message", '{"task_id":"task-1","line":"world\\n","ts":101}'),
-        ("done", "{}"),
-    ]
-
-    result = CliRunner().invoke(
-        cli_module.entrypoint_cli,
-        ["run", "logs", "run-1", "--follow", "--search", "worker"],
-    )
-
-    assert result.exit_code == 0
-    assert result.stdout == "hello\nworld\n"
-    assert "[dropped 2 log lines]" in result.stderr
-    assert "[reconnecting log stream]" in result.stderr
-    assert FakeDashboardClient.requests == [
-        ("/api/runs/run-1/logs/stream", {"search": "worker"})
-    ]
-
-
-def test_run_logs_follow_fails_when_stream_ends_without_done():
-    FakeDashboardClient.streams["/api/runs/run-1/logs/stream"] = [
-        ("message", '{"task_id":"task-1","line":"hello\\n","ts":100}'),
-    ]
-
-    result = CliRunner().invoke(
-        cli_module.entrypoint_cli,
-        ["run", "logs", "run-1", "--follow"],
-    )
-
-    assert result.exit_code == 5
-    assert result.stdout == "hello\n"
-    assert "Dashboard log stream ended unexpectedly." in result.stderr
-    assert "Re-run the command to reconnect." in result.stderr
-
-
-def test_run_logs_follow_json_uses_newline_delimited_events():
-    FakeDashboardClient.streams["/api/runs/run-1/logs/stream"] = [
-        ("message", '{"task_id":"task-1","line":"first","ts":100}'),
-        ("message", '{"task_id":"task-1","line":"second","ts":101}'),
-        ("message", '{"task_id":"task-1","line":"third","ts":102}'),
-        ("done", "{}"),
-    ]
-
-    result = CliRunner().invoke(
-        cli_module.entrypoint_cli,
-        ["run", "logs", "run-1", "--follow", "-j"],
-    )
-
-    assert result.exit_code == 0
-    assert [json.loads(line) for line in result.stdout.splitlines()] == [
-        {"task_id": "task-1", "line": "first", "ts": 100},
-        {"task_id": "task-1", "line": "second", "ts": 101},
-        {"task_id": "task-1", "line": "third", "ts": 102},
-    ]
-
-
-def test_run_logs_rejects_historical_bounds_with_follow():
-    result = CliRunner().invoke(
-        cli_module.entrypoint_cli,
-        ["run", "logs", "run-1", "--follow", "--since", "30m"],
-    )
-
-    assert result.exit_code == 2
-    assert "apply only when fetching logs without --follow" in result.stderr
-    assert FakeDashboardClient.requests == []
 
 
 def test_run_trace_help_documents_flags_and_examples():

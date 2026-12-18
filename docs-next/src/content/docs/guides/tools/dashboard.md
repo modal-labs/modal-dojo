@@ -90,12 +90,7 @@ You'll see:
 
 ## Logs
 
-The Logs tab streams every worker's logs live while the run is going, and stores them once the run finishes:
-
-![Logs tab with annotated components](https://modal-cdn.com/cdnbot/logsnl1wp83k_d171ed1e.webp)
-
-1. Substring filter and time-range picker.
-2. Interleaved log lines from all workers in the run.
+Logs live in the Modal dashboard; a run's Logs tab opens its Modal app page.
 
 ## Housekeeping
 

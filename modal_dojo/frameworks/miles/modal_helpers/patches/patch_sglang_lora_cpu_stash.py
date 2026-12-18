@@ -1,6 +1,6 @@
 """Bound GPU memory during streamed LoRA updates in pinned K3 SGLang.
 
-Source: sglang@880e3d2453eb7ef1738350e8c35ba2b956cc93a9.
+Source: sglang@4ed519d1837bcf778e944535b0fc3ee381c104c8.
 Opt in with DOJO_SGLANG_LORA_CPU_STASH=1. Keep the complete adapter on CPU
 until the existing loader validates it and copies TP slices into served buffers.
 """
@@ -75,11 +75,23 @@ CHANGES = (
 
 def apply(target: Path = TARGET) -> None:
     source = target.read_text()
+    changes = CHANGES
+    if "_session: Optional[_WeightUpdateSession]" in source:
+        # 1.0 stores transaction state in a session and resets the stash at
+        # begin_weight_update. Keep the same CPU copy and cleanup semantics.
+        fields, begin, *rest = changes
+        slot = "    tp_cpu_group: Any = field(init=False)\n"
+        start = "        self._lora_stash = {}\n        self.scheduler.wait_for_launched_forward()\n"
+        changes = (
+            (slot, fields[1].replace(fields[0], slot)),
+            (start, begin[1].replace(begin[0], start)),
+            *rest,
+        )
     if MARKER in source:
-        if any(source.count(new) != 1 for _, new in CHANGES):
+        if any(source.count(new) != 1 for _, new in changes):
             raise RuntimeError(f"{target}: unexpected patched LoRA staging source")
         return
-    for old, new in CHANGES:
+    for old, new in changes:
         if source.count(old) != 1:
             raise RuntimeError(f"{target}: LoRA staging source changed")
         source = source.replace(old, new)

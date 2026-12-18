@@ -13,10 +13,10 @@ import httpx
 from modal_dojo.common.errors import DojoConfigError
 
 logger = logging.getLogger(__name__)
-SPINDLE_VERSION = "0.1.8"
+SPINDLE_VERSION = "0.1.14"
 SPINDLE_REQUIREMENT = (
     "modal-spindle @ git+https://github.com/modal-projects/spindle.git@"
-    "d23774980fb804eeca378930d19adcaede67c2f0"
+    "391deff8c07a0a147c2ad06d278eeb62c1903286"
 )
 SERVER_NAME = "dojo-spindle-v" + SPINDLE_VERSION.replace(".", "-")
 DEPLOYMENTS_PATH = "/api/v1/spindle/deployments"

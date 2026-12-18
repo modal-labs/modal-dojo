@@ -12,8 +12,17 @@ from pydantic_core import ArgsKwargs
 
 from modal_dojo.common.models.base import ModelConfig
 from modal_dojo.common.models.beam import Beam_1_0_501B_A23B_LoRA
+from modal_dojo.common.patches import encode_patch
 from modal_dojo.train_recipes.base import MicroBatchSize
 from modal_dojo.train_recipes.miles_recipe.recipe import MilesRecipe
+
+_PATCH_DIR = (
+    Path(__file__).resolve().parents[2]
+    / "frameworks"
+    / "miles"
+    / "modal_helpers"
+    / "patches"
+)
 
 
 async def beam_reward(args, sample, **kwargs):
@@ -29,6 +38,7 @@ def _image_commands() -> list[str]:
         "cd /sgl-workspace/sglang && SGLANG_BUILD_RUST_EXTS=none "
         'pip install -e "python[all]" --no-deps',
         "pip install -e /root/miles --no-deps --no-build-isolation",
+        f"echo {encode_patch('patch_replay_padding_stride', _PATCH_DIR)} | base64 -d | python3",
     ]
 
 

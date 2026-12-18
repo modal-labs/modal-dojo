@@ -30,6 +30,7 @@ def get_checkpoint_conversion_policy(
 def prepare_miles_config(miles_cfg, model, tmpdir: str) -> None:
     from modal_dojo.train_recipes.miles_recipe.recipe import YAML_CONFIG_FIELDS
 
+    miles_cfg._normalize_image_overrides()
     _prepare_launch_config(
         miles_cfg, model, tmpdir, yaml_config_fields=YAML_CONFIG_FIELDS
     )

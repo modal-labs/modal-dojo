@@ -58,13 +58,23 @@ class Server:
 
 class SGLangEndpoint:
     """SGLang server. Spec keys: ``model_path``, ``served_model_name``,
-    ``port``, ``tp``, ``dp``, ``server_args``, ``startup_timeout``."""
+    ``port``, ``tp``, ``dp``, ``server_args``, ``startup_timeout``, and
+    optionally ``request_model``, the ``model`` warmup requests send (a LoRA
+    deployment's ``<served_model_name>:<adapter>``, so warmup runs the
+    adapter's path), ``default_adapter``, an adapter a proxy on ``port``
+    applies to requests that select none, with SGLang one port above, and
+    ``rollout_server_args``, ``ServerArgs`` values
+    filtered against this SGLang build's launch flags before ``server_args``
+    override them."""
 
     @modal.enter()
     def start(self):
         from modal_dojo.deploy_recipes.sglang_recipe._sglang_endpoint import (
             build_server_cmd,
+            merge_rollout_server_args,
+            negatable_server_arg_names,
             rewrite_chat_template_kwargs,
+            server_arg_names,
             start_server,
             wait_for_server_ready,
             warmup_chat_completions,
@@ -72,10 +82,29 @@ class SGLangEndpoint:
 
         spec = _serve_spec()
         model_path = spec["model_path"]
-        port = spec["port"]
-        served_model_name = spec["served_model_name"]
+        default_adapter = spec.get("default_adapter")
+        port = spec["port"] + 1 if default_adapter else spec["port"]
+        served_model_name = spec.get("request_model") or spec["served_model_name"]
 
-        args = rewrite_chat_template_kwargs(spec["server_args"], model_path=model_path)
+        server_args = spec["server_args"]
+        if rollout_args := spec.get("rollout_server_args"):
+            from sglang.srt.server_args import (  # pyright: ignore[reportMissingImports]  # sglang is installed only in serving images
+                ServerArgs,
+            )
+
+            if spec["dp"] is not None:
+                # build_server_cmd emits the explicit DP setting separately.
+                rollout_args = rollout_args.copy()
+                rollout_args.pop("attn_dp_size", None)
+            server_args, dropped = merge_rollout_server_args(
+                server_args,
+                rollout_args,
+                server_arg_names(ServerArgs),
+                negatable_server_arg_names(ServerArgs),
+            )
+            if dropped:
+                print(f"[modal-dojo] Not SGLang server arguments, skipped: {dropped}")
+        args = rewrite_chat_template_kwargs(server_args, model_path=model_path)
         cmd = build_server_cmd(
             model_path=model_path,
             port=port,
@@ -100,6 +129,10 @@ class SGLangEndpoint:
             successful_requests=2,
             request_timeout=60.0,
         )
+        if default_adapter:
+            from modal_dojo.deploy_recipes.sglang_recipe._lora_proxy import serve
+
+            self.proxy = serve(spec["port"], port, default_adapter)
         print(f"[modal-dojo] SGLang serving {served_model_name} ready.")
 
     @modal.exit()

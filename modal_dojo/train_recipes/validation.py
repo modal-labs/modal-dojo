@@ -59,6 +59,8 @@ def validate_expandable_segments_env(config: Any, framework: Framework) -> None:
     image_env = _env_dict(getattr(config, "image_env", None)) or {}
     environment = _env_dict(getattr(config, "environment", None)) or {}
     global_env = {**image_env, **environment}
+    if getattr(config, "_TRAINER_SHARES_EXPANDABLE_SEGMENTS", False):
+        offload_train = False
     for offload, enabled, env in (
         ("offload_train", offload_train, {**global_env, **train_env}),
         ("offload_rollout", offload_rollout, global_env),

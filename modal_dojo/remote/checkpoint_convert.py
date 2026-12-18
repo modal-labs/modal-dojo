@@ -72,6 +72,8 @@ def convert_native_lora_to_peft(
 
     import modal
 
+    checkpoints_volume = modal.Volume.from_name(checkpoints_volume_name)
+    checkpoints_volume.reload()
     hf_path = _resolve_hf_path(model_ref, revision)
     subprocess.run(
         [
@@ -86,5 +88,7 @@ def convert_native_lora_to_peft(
         ],
         check=True,
     )
-    modal.Volume.from_name(checkpoints_volume_name).commit()
+    with open(os.path.join(output_dir, CONVERT_COMPLETE_MARKER), "w"):
+        pass
+    checkpoints_volume.commit()
     return output_dir

@@ -65,6 +65,10 @@ Instantiate `HuggingFaceDataset(...)` directly; do not subclass it. Its `input_f
 
 `TrainConfig.eval_dataset` is an optional, separate dataset for the framework's internal evaluation loop. Explicit offline evaluation is independent and should iterate `dataset.rows()` directly.
 
+### Checkpoint evals
+
+`TrainConfig.eval` takes a `ModalEval`: the release ID of an eval already deployed with `modal-evals deploy` and `every_n_steps`, a multiple of the recipe's `save_interval`. `launch()` checks the setting (the run's length must be `recipe.num_rollout` steps, and a run that continues from `recipe.load` must set `start_rollout_id`; recipe settings are read as the framework gets them, `extra_config` first) and looks the eval up before training starts. Once training is launched, `checkpoint_evals.start` submits one run of the eval per due step after the run's start, as whoever launches, with `{training_run_id}`, `{step}` and `{checkpoint}` filled into its parameters, and records their job IDs and Modal dashboard links in `TrainingRun.metadata["modal_evals"]`, which the Dojo dashboard's run summary lists under Evals; it also saves the run's model and serving recipe in the Modal Dict `modal-dojo-checkpoint-evals`. Nothing in the run's containers can start an eval. Each run's solver calls `serve_checkpoint(training_run_id, step)`, which waits for that checkpoint, serves it with `CustomDeployment.launch` once for all the run's cases (the first case claims it in the Dict), and returns the deployment; servers scale to zero and aren't stopped. `TrainingRun.evaluations()` reads each job's status and cards through the modal-evals CLI and saves them in the `checkpoint-eval-results` metadata store, apart from the run record, which the training run's own handle writes back over; the dashboard can't read Modal Evals itself, so it charts each card from what was saved there: by step in the Metrics tab's `evals` group, and under the Summary's reward chart at the rollout each checkpoint was saved after. Modal Evals' limits bound it: a solver waits at most 24 hours, and a run fails 72 hours after submission. An eval never blocks or fails training. The modal-evals SDK isn't on PyPI, so it is installed locally from a modal-labs/modal checkout; `ModalEval` stays out of the API reference until Modal Evals is public, and `serve_checkpoint` isn't exported from `modal_dojo`.
+
 ### Volume layout
 
 Every framework mounts three Modal Volumes:
@@ -92,7 +96,7 @@ Launchers use `resolve_caller_module()` (in `common/framework.py`) to find the u
 
 ### TrainingRun persistence
 
-`TrainingRun` is written to the metadata volume (`MetadataStore.TRAINING_RUNS`, keyed by `training_run_id`). `TrainConfig.train()` and `TrainingRun.from_id` return that handle. `.model` reconstructs a `ModelConfig` pointing at the latest megatron checkpoint. A dashboard-only blob may also be written to `MetadataStore.TRAIN_RESULTS`.
+`TrainingRun` is written to the metadata volume (`MetadataStore.TRAINING_RUNS`, keyed by `training_run_id`). `TrainConfig.train()` and `TrainingRun.from_id` return that handle. `.model` reconstructs a `ModelConfig` pointing at the latest megatron checkpoint. `.checkpoints()` also lists Miles native-LoRA adapters as `CheckpointType.lora`; for those `.model` stays the base model, and `CustomDeployment.launch` serves the adapter on it. Miles launches record the built image as `TrainingRun.image_id`; `SglangRecipe.from_training_run(run)` serves on that image with the run's rollout SGLang settings, and `Checkpoint.from_volume` wraps an adapter exported outside a run (`CheckpointType.peft`). A dashboard-only blob may also be written to `MetadataStore.TRAIN_RESULTS`.
 
 ### Tutorial system
 

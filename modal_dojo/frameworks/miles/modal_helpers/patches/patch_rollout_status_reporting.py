@@ -36,7 +36,7 @@ _LINE_INJECTIONS: list[tuple[str, str, str, re.Pattern[str]]] = [
             r"^(?P<indent>[ \t]*)(?P<line>(?:rollout_manager, num_rollout_per_epoch = "
             r"create_rollout_manager\(args, pgs\[\"rollout\"\]\)|"
             r"inference_controller, rollout_executor, num_rollout_per_epoch = "
-            r"await create_rollout_components\(args\)))[ \t]*$",
+            r"await create_rollout_components\(args\)|components, actor_model, critic_model = await create_components\())[ \t]*$",
             re.MULTILINE,
         ),
     ),
@@ -45,7 +45,7 @@ _LINE_INJECTIONS: list[tuple[str, str, str, re.Pattern[str]]] = [
         "generate_rollouts",
         "rollout_id",
         re.compile(
-            r"^(?P<indent>[ \t]*)(?P<line>rollout_data\w* = await "
+            r"^(?P<indent>[ \t]*)(?P<line>(?:rollout_data\w* =|return) await "
             r"(?:rollout_manager\.generate\.remote|rollout_executor\.get)"
             r"\(rollout_id\))[ \t]*$",
             re.MULTILINE,
@@ -69,7 +69,7 @@ _LINE_INJECTIONS: list[tuple[str, str, str, re.Pattern[str]]] = [
         "rollout_id",
         re.compile(
             r"^(?P<indent>[ \t]*)(?P<line>await "
-            r"(?:rollout_manager\.offload\.remote|inference_controller\.offload)\("
+            r"(?:rollout_manager\.offload\.remote|inference_controller\.offload(?:_kv)?)\("
             r"[^\n]*\))[ \t]*$",
             re.MULTILINE,
         ),
@@ -99,10 +99,10 @@ _LINE_INJECTIONS: list[tuple[str, str, str, re.Pattern[str]]] = [
 CHECKPOINT_SAVE_MARKER = "PATCHED_MODAL_DOJO_CHECKPOINT_SAVE_STATUS"
 _CHECKPOINT_SAVE_PATTERN = re.compile(
     r"^(?P<indent>[ \t]*)(?P<guard>if "
-    r"(?:external_save or )?should_run_periodic_action\("
+    r"(?:external_save or )?(?:scheduled_save_due|should_run_periodic_action\("
     r"[ \t\r\n]*rollout_id,[ \t\r\n]*args\.save_interval,"
     r"[ \t\r\n]*num_rollout_per_epoch,[ \t\r\n]*args\.num_rollout"
-    r"[ \t\r\n]*\):)",
+    r"[ \t\r\n]*\)):)",
     re.MULTILINE,
 )
 

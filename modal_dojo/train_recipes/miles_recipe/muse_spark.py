@@ -16,11 +16,6 @@ from modal_dojo.common.patches import encode_patch
 from modal_dojo.train_recipes.base import MicroBatchSize
 from modal_dojo.train_recipes.miles_recipe.recipe import MilesRecipe
 
-# Keep SGLang bc1c2ac7dfc5 and Megatron 7cc41d59347e from the B300 image.
-# SGLang #49688 upstreams only part of this build's weight-sync fixes; it
-# excludes Blackwell's TRT-LLM expert refresh. Overlay the merged Miles support.
-# Miles PR #4125 supplies Torch 2.14 wheels, replacing our TE/FA2/Apex rebuilds:
-# https://github.com/radixark/miles/pull/4125
 _PATCH_DIR = (
     Path(__file__).resolve().parents[2] / "frameworks/miles/modal_helpers/patches"
 )
@@ -48,12 +43,6 @@ class Muse_Spark_Open_64k_Recipe(MilesRecipe):
     model_config_class: ClassVar[type[ModelConfig]] = Muse_Spark_Open
     # Preserve the volume name holding the validated torch_dist conversion.
     name: str = "miles-muse_spark_open_64k_b300_recipe"
-    # Keep the B300 image used for the full-model validation of this Miles pin.
-    docker_image: str = (
-        "modalresearch/miles:dojo-muse-spark-open-20261112@sha256:"
-        "88c66b1414aff0f2cd018923b70f7c463391980236171683bdf22f34796b6bf2"
-    )
-    miles_git_ref: str = "706c6106cafe24bad5eba7cceb09ee4f24c2d1b3"
     image_run_commands: list[str] = field(default_factory=_image_patches)
     miles_model_name: str = "muse-spark-full"
     model_name: str = "muse_spark"

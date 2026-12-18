@@ -759,10 +759,8 @@ def _patch_async_executor_driver(src: str, path: Path) -> str:
             "critic_model.offload": _phase("offload_train"),
         },
     )
-    # The driver awaits an already running rollout future at two synchronization
-    # points. Record wait time separately from the rollout worker's generation:
-    # the plain await takes this step's rollout, while the conditional await
-    # before the weight update drains the next step's prefetched rollout.
+    # The first await consumes the current rollout. Later drains settle the
+    # prefetched rollout before checkpointing or updating weights.
     waits = [
         node
         for node in ast.walk(_function(src, "train"))
@@ -773,22 +771,24 @@ def _patch_async_executor_driver(src: str, path: Path) -> str:
         )
         and any(isinstance(n, ast.Await) for n in ast.walk(node.value))
     ]
-    if len(waits) != 2:
-        raise RuntimeError(
-            f"{path}: expected two async rollout waits, found {len(waits)}"
-        )
-    current = [n for n in waits if isinstance(n.value, ast.Await)]
-    upcoming = [n for n in waits if isinstance(n.value, ast.IfExp)]
-    if len(current) != 1 or len(upcoming) != 1:
-        raise RuntimeError(
-            f"{path}: expected one direct and one conditional rollout wait, "
-            f"found {len(current)} and {len(upcoming)}"
-        )
-    for node, phase in sorted(
-        [(current[0], "wait_for_rollout"), (upcoming[0], "wait_for_next_rollout")],
-        key=lambda item: item[0].lineno,
-        reverse=True,
+    waits.sort(key=lambda node: node.lineno)
+    if "defer_next_for_save" in src:
+        # 1.0 drains before a checkpoint as well as before the weight update.
+        if len(waits) != 3 or not all(
+            isinstance(node.value, ast.Await)
+            and isinstance(node.value.value, ast.Name)
+            and node.value.value.id == "rollout_data_next_future"
+            for node in waits
+        ):
+            raise RuntimeError(f"{path}: expected three direct async rollout waits")
+    elif len(waits) != 2 or not (
+        isinstance(waits[0].value, ast.Await) and isinstance(waits[1].value, ast.IfExp)
     ):
+        raise RuntimeError(
+            f"{path}: expected one direct and one conditional rollout wait"
+        )
+    for node in reversed(waits):
+        phase = "wait_for_rollout" if node is waits[0] else "wait_for_next_rollout"
         src = _wrap_span(src, node.lineno, node.end_lineno, _phase(phase))
     src = _wrap_driver_loop(src, path)
     body = _function(src, "train").body

@@ -79,6 +79,15 @@
       run?.metric_links?.length ? run.metric_links : run?.wandb_links,
     ),
   );
+  // The Modal Evals runs TrainConfig.eval submitted for this run's checkpoints, by step, each linking to its page.
+  let evalRuns = $derived.by(() => {
+    const records = run?.metadata?.modal_evals;
+    return Array.isArray(records)
+      ? records
+          .filter((record) => record?.url)
+          .sort((a, b) => (Number(a.step) || 0) - (Number(b.step) || 0))
+      : [];
+  });
   let attemptMetadata = $derived.by(() => {
     const state = run?.resume_state;
     if (!state) return null;
@@ -358,6 +367,35 @@
             >
               {link.label}
             </a>
+          {/each}
+        </div>
+      </section>
+    {/if}
+
+    {#if evalRuns.length}
+      <section class="summary-section">
+        <h3 class="summary-section-title">Evals</h3>
+        <div class="flex flex-wrap gap-[6px]">
+          {#each evalRuns as evalRun (evalRun.job_id)}
+            <!-- The run's own code can write its metadata, so link only to Modal. -->
+            {#if String(evalRun.url).startsWith("https://modal.com/")}
+              <a
+                class="[border:1px_solid_var(--color-c-gray-10,#2f2f2f)] rounded-[999px] text-(--accent) text-[12px] leading-[16px] p-[2px_8px] [text-decoration:none] hover:[text-decoration:underline]"
+                href={evalRun.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`${evalRun.checkpoint} · ${evalRun.job_id}`}
+              >
+                Step {evalRun.step}
+              </a>
+            {:else}
+              <span
+                class="[border:1px_solid_var(--color-c-gray-10,#2f2f2f)] rounded-[999px] text-[12px] leading-[16px] p-[2px_8px] font-mono"
+                title={evalRun.checkpoint}
+              >
+                {evalRun.job_id}
+              </span>
+            {/if}
           {/each}
         </div>
       </section>

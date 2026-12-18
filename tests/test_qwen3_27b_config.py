@@ -41,7 +41,7 @@ def test_qwen3_27b_adapts_current_slime_qwen3_5_recipe(
     assert recipe.hf_checkpoint == model.model_name
     assert recipe.ref_load == ref_load
     assert recipe.gpu_type == "B300"
-    assert recipe.attention_backend == "unfused"
+    assert recipe.attention_backend == "flash"
     assert recipe.calculate_per_token_loss is True
     assert recipe.max_tokens_per_gpu == 8192
     assert recipe.memory == (128, 2_097_152)

@@ -240,14 +240,6 @@ modal-dojo run list --since 2h --json
 modal-dojo run get <run-id> --verbose --json
 ```
 
-- Inspect the logs of a failing or hanging run:
-
-```bash
-modal-dojo run logs <run-id> --json
-modal-dojo run logs <run-id> --follow --json
-modal-dojo run logs <run-id> --search "checkpoint" --json
-```
-
 - Observe the raw model responses:
 
 ```bash

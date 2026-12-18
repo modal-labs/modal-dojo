@@ -73,6 +73,44 @@ def test_other_domains_serve_docs_and_keep_path_redirects(docs_client, host):
     assert response.headers["location"] == f"{TARGET}?source=test"
 
 
+@pytest.mark.parametrize("host", ["dojo.modal.dev", "gym.modal.dev"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "//",
+        "//example.com/",
+        "//example.com",
+        "///example.com/",
+        "//example.com/path/?x=1",
+        "/%2fexample.com/",
+        "/%5cexample.com/",
+        "/%09/example.com/",
+        "/%0d/example.com/",
+        "/%0a/example.com/",
+        "/%0d%0a%5cexample.com/",
+        "/foo%0d%0aSet-Cookie:x=1/",
+        "//guides/start/model/",
+    ],
+)
+def test_double_slash_paths_return_404(docs_client, host, path):
+    response = docs_client.get(f"https://{host}{path}")
+    assert response.status_code == 404
+    assert "location" not in response.headers
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_location"),
+    [
+        ("/guides/start/model/", "/guides/start/model"),
+        ("/guides/start/model/?x=1", "/guides/start/model?x=1"),
+    ],
+)
+def test_trailing_slash_redirect_keeps_safe_paths(docs_client, path, expected_location):
+    response = docs_client.get(f"https://dojo.modal.dev{path}")
+    assert response.status_code == 301
+    assert response.headers["location"] == expected_location
+
+
 def _load(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
     assert spec and spec.loader

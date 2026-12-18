@@ -47,5 +47,5 @@ class Qwen3_6_27B_Recipe(SlimeRecipe):
     optimizer_cpu_offload: bool = True
     overlap_cpu_optimizer_d2h_h2d: bool = True
     use_precision_aware_optimizer: bool = True
-    attention_backend: str = "unfused"
+    attention_backend: str = "flash"
     eps_clip_high: float | None = None

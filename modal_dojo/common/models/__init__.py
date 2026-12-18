@@ -14,6 +14,7 @@ from .deepseek_v41_flash import DeepSeek_V4_1_Flash, DeepSeek_V4_1_Flash_LoRA
 from .gemma4_26b_a4b import Gemma4_26B_A4B
 from .glm_4_7 import GLM_4_7
 from .glm_5_3_flash import GLM_5_3_Flash, GLM_5_3_Flash_LoRA
+from .inkling_2_mini import Inkling_2_Mini
 from .inkling_2_small import Inkling_2_Small
 from .inkling_small import Inkling_Small, Inkling_Small_LoRA
 from .kimi_k3 import Kimi_K3
@@ -32,6 +33,7 @@ from .qwen3_6_35b import Qwen3_6_35B
 from .qwen3_6_27b import Qwen3_6_27B
 from .qwen3_8_27b import Qwen3_8_27B
 from .qwen3_asr_1_7b import Qwen3_ASR_1_7B
+from .qwen4_35b import Qwen4_35B
 from .qwen3_vl_8b import Qwen3_VL_8B
 
 __all__ = [
@@ -47,6 +49,7 @@ __all__ = [
     "GLM_4_7",
     "GLM_5_3_Flash",
     "GLM_5_3_Flash_LoRA",
+    "Inkling_2_Mini",
     "Inkling_2_Small",
     "Inkling_Small",
     "Inkling_Small_LoRA",
@@ -72,4 +75,5 @@ __all__ = [
     "Qwen3_8_27B",
     "Qwen3_ASR_1_7B",
     "Qwen3_VL_8B",
+    "Qwen4_35B",
 ]

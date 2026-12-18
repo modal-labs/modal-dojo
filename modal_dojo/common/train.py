@@ -12,7 +12,9 @@ import click
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
 
+from modal_dojo.common import checkpoint_evals
 from modal_dojo.common.checkpoint import Checkpoint, CheckpointType
+from modal_dojo.common.checkpoint_evals import ModalEval
 from modal_dojo.common.dataset import DatasetConfig, OnlineRollout
 from modal_dojo.common.errors import (
     DojoConfigError,
@@ -29,6 +31,7 @@ from modal_dojo.common.memory_estimate import maybe_warn_gpu_oom
 from modal_dojo.common.modal_urls import modal_app_dashboard_url
 from modal_dojo.common.models import ModelConfig
 from modal_dojo.common.run import TrainingRun, metric_run_id_for_attempt
+from modal_dojo.common.run_image import run_image_id
 from modal_dojo.common.status import (
     FrameworkStatus,
     MilesStatus,
@@ -43,6 +46,11 @@ from modal_dojo.utils.metadata import MetadataStore, vol_put
 
 
 def _megatron_load_dir(checkpoint: Checkpoint) -> str:
+    if checkpoint.checkpoint_type == CheckpointType.lora:
+        raise DojoConfigError(
+            "resume_from_checkpoint takes a Megatron checkpoint. To continue a "
+            "LoRA run, set the recipe's lora_adapter_path to the checkpoint's path."
+        )
     if checkpoint.checkpoint_type != CheckpointType.megatron:
         raise DojoConfigError(
             "Training can only resume from a Megatron checkpoint; "
@@ -408,6 +416,7 @@ def launch_detached(
                     run_record.modal_app_url = modal_app_dashboard_url(
                         run_record.modal_app_id
                     )
+                    run_record.image_id = run_image_id(app)
                     if show_output:
                         status_display.set_modal_app_url(run_record.modal_app_url)
                     try:
@@ -472,6 +481,9 @@ class TrainConfig:
             Model identity and weight download behavior.
         recipe:
             Training framework, Modal resources, and framework arguments.
+        eval:
+            Run a deployed Modal eval on the checkpoint saved every N steps,
+            beside training. ``TrainingRun.evaluations()`` lists the results.
         resume_from_checkpoint:
             Start a new run from this Megatron checkpoint's weights with a
             fresh optimizer and LR schedule; ``recipe.num_rollout`` counts
@@ -494,6 +506,7 @@ class TrainConfig:
     model: ModelConfig
     recipe: SlimeRecipe | MilesRecipe
     eval_dataset: DatasetConfig | None = None
+    eval: ModalEval | None = None
     resume_from_checkpoint: Checkpoint | None = None
     # Whether a run outlives the local client. The app itself is always started
     # detached (the CLI's ``modal run --detach`` only detaches the entrypoint,
@@ -739,6 +752,7 @@ class TrainConfig:
         from modal_dojo.common.config import (
             CONFIG_PATH,
             get_framework_status_url,
+            has_framework_status_url_override,
         )
 
         from modal_dojo.common.status_reporter import enqueue_framework_status
@@ -751,8 +765,11 @@ class TrainConfig:
             maybe_warn_gpu_oom(self.recipe, self.model)
             _warn_routing_replay_with_custom_rollout(self.recipe)
         _confirm_launch_warnings(caught)
+        if self.eval is not None:
+            checkpoint_evals.validate(self)
         training_run_id = self._generate_training_run_id()
-        ensure_dashboard_deployed()
+        if not has_framework_status_url_override():
+            ensure_dashboard_deployed()
         framework_status_url = get_framework_status_url() or ""
         framework_status_token = _secrets.token_urlsafe(32)
 
@@ -818,7 +835,7 @@ class TrainConfig:
                 framework_status_token=framework_status_token,
             )
 
-        return launch_detached(
+        launched = launch_detached(
             run_record,
             framework_status_token=framework_status_token,
             build_app=lambda: self._build_app(training_run_id),
@@ -826,3 +843,9 @@ class TrainConfig:
             status_display=status_display,
             show_output=show_output,
         )
+        if self.eval is not None:
+            try:
+                checkpoint_evals.start(self, training_run_id)
+            except Exception as exc:  # noqa: BLE001 - training is already running
+                print(f"WARNING: the checkpoint evals were not submitted: {exc}")
+        return launched

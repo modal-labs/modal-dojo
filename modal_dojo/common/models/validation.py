@@ -15,6 +15,7 @@ from .deepseek_v41_flash import DeepSeek_V4_1_Flash, DeepSeek_V4_1_Flash_LoRA
 from .gemma4_26b_a4b import Gemma4_26B_A4B
 from .glm_4_7 import GLM_4_7
 from .glm_5_3_flash import GLM_5_3_Flash_LoRA
+from .inkling_2_mini import Inkling_2_Mini
 from .inkling_2_small import Inkling_2_Small
 from .inkling_small import Inkling_Small, Inkling_Small_LoRA
 from .muse_spark import Muse_Spark_Open
@@ -33,6 +34,7 @@ from .qwen3_8_27b import Qwen3_8_27B
 from .qwen3_8b import Qwen3_8B
 from .qwen3_asr_1_7b import Qwen3_ASR_1_7B
 from .qwen3_vl_8b import Qwen3_VL_8B
+from .qwen4_35b import Qwen4_35B
 
 
 @dataclass(frozen=True)
@@ -88,6 +90,9 @@ class _ValidationConfig:
 
 VALIDATION_CONFIGS: set[_ValidationConfig] = {
     _ValidationConfig(
+        "Inkling-2-Mini", Inkling_2_Mini, Framework.MILES, timeout_s=2 * 60 * 60
+    ),
+    _ValidationConfig(
         "Beam-1.0-501B-A23B-LoRA",
         Beam_1_0_501B_A23B_LoRA,
         Framework.MILES,
@@ -125,6 +130,9 @@ VALIDATION_CONFIGS: set[_ValidationConfig] = {
     ),
     _ValidationConfig(
         "Qwen3.8-27B-Miles-LoRA", Qwen3_8_27B, Framework.MILES, timeout_s=2 * 60 * 60
+    ),
+    _ValidationConfig(
+        "Qwen4-35B-A3B-Miles-LoRA", Qwen4_35B, Framework.MILES, timeout_s=3 * 60 * 60
     ),
     _ValidationConfig(
         "Moonlight-16B-A3B-Instruct",

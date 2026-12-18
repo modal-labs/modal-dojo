@@ -14,23 +14,19 @@ from modal_dojo.train_recipes.miles_recipe.deepseek_v41_flash import (
     DeepSeek_V4_1_Flash_Recipe,
 )
 
-# TODO: Use a released image once Miles #4205 and SGLang #45231 are included.
-MILES_LORA_COMMIT = "6c8e2378cfe3dc5f99633e9719a80586dac86683"
-SGLANG_LORA_COMMIT = "34033fe90b90f1bb64e63337268beada57f21f84"
-
 
 def _lora_image_commands() -> list[str]:
-    # The full-weight checksum patches belong to the older full-parameter
-    # image. Native LoRA verifies the streamed adapter instead.
+    # Native LoRA verifies the streamed adapter.
     return [
         f"echo {encode_patch(name, _PATCH_DIR)} | base64 -d | python3"
         for name in (
             "patch_deepseek_v41_router_registration",
             "patch_deepseek_v41_fp4_dequant_block",
             "patch_deepseek_v41_vision_topk_capture",
+            "patch_lora_initial_offload",
             "patch_deepseek_v41_lora_efficiency",
             "patch_checkpoint_local_dirs",
-            "patch_native_lora_checkpoint_commit",
+            "patch_miles_adapter_volume",
             "patch_sglang_weights_disk_backup",
         )
     ]
@@ -39,12 +35,10 @@ def _lora_image_commands() -> list[str]:
 def _lora_environment() -> dict[str, str]:
     environment = DeepSeek_V4_1_Flash_Recipe().environment
     environment.pop("NCCL_CUMEM_ENABLE", None)
+    environment.pop("MODAL_DOJO_CHECKPOINT_COMMIT_TIMEOUT_SECONDS", None)
     return {
         **environment,
         "SGLANG_OPT_DEEPGEMM_HC_PRENORM": "0",
-        # Adapter-only synchronization leaves room for the TP-sharded Engram
-        # tables on H200; avoid host-memory lookups on every decode step.
-        "SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE": "0",
         # Load cuBLAS kernels before expert collectives can overlap their first
         # initialization (CUDA's lazy-loader can stall in cuKernelSetAttribute).
         "CUDA_MODULE_LOADING": "EAGER",
@@ -73,12 +67,6 @@ class DeepSeek_V4_1_Flash_LoRA_Recipe(DeepSeek_V4_1_Flash_Recipe):
     model_config_class: ClassVar[type[DeepSeek_V4_1_Flash_LoRA]] = (
         DeepSeek_V4_1_Flash_LoRA
     )
-    docker_image: str = (
-        "modalresearch/miles:dojo-deepseek-v41-lora-base@sha256:"
-        "31b2eff51b95380627eba2c0294f9520c9f71ddc0a0a3f6cd44e8c239392e048"
-    )
-    miles_git_ref: str | None = MILES_LORA_COMMIT
-    sglang_git_ref: str | None = SGLANG_LORA_COMMIT
     image_run_commands: list[str] = field(default_factory=_lora_image_commands)
     environment: dict[str, str] = field(default_factory=_lora_environment)
     ref_load: str = (
@@ -122,6 +110,9 @@ class DeepSeek_V4_1_Flash_LoRA_Recipe(DeepSeek_V4_1_Flash_Recipe):
     kl_loss_type: str = "k3"
     calculate_per_token_loss: bool = True
 
+    # Adapter-only synchronization leaves room for the TP-sharded Engram
+    # tables on H200; avoid host-memory lookups on every decode step.
+    sglang_engram_config: str | None = None
     sglang_context_length: int = 32768
     sglang_lora_backend: str = "triton"
     sglang_max_lora_rank: int = 32
@@ -132,6 +123,7 @@ class DeepSeek_V4_1_Flash_LoRA_Recipe(DeepSeek_V4_1_Flash_Recipe):
     # The GPU-resident Engram tables add ~24 GiB per TP8 rank to the
     # ~88 GiB serving weights. Leave ~14 GiB outside the static pool.
     sglang_mem_fraction_static: float = 0.9
+    sglang_max_running_requests: int = 64
     sglang_disable_cuda_graph: bool = False
     sglang_cuda_graph_max_bs_decode: int = 16
     sglang_tool_call_parser: str = "deepseekv41"
@@ -194,7 +186,7 @@ class DeepSeek_V4_1_Flash_LoRA_Recipe(DeepSeek_V4_1_Flash_Recipe):
 
     @model_validator(mode="after")
     def _keep_image_patches(self) -> "DeepSeek_V4_1_Flash_LoRA_Recipe":
-        """Replace the inherited image-specific patch set for the newer runtime."""
+        """Apply the native LoRA patches before caller-supplied commands."""
         required = _lora_image_commands()
         current = self.image_run_commands or []
         object.__setattr__(

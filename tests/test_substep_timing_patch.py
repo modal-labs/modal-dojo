@@ -589,3 +589,33 @@ def test_async_executor_driver_rejects_ambiguous_waits(miles, tmp_path):
     )
     with pytest.raises(RuntimeError, match="one direct and one conditional"):
         miles._patch_async_executor_driver(src, tmp_path / "train_async.py")
+
+
+def test_pinned_miles_executor_instrumentation(miles, tmp_path, capsys):
+    from modal_dojo.frameworks.miles.modal_helpers.patches import (
+        patch_advantage_distribution,
+        patch_rollout_status_reporting,
+    )
+
+    fixtures = TESTDATA / "miles/executor"
+    for fixture in fixtures.rglob("*.input"):
+        target = tmp_path / fixture.relative_to(fixtures).with_suffix("")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(fixture.read_bytes())
+
+    for name in miles.ENTRYPOINTS:
+        path = tmp_path / name
+        patch_rollout_status_reporting._patch_file(path)
+        miles._patch_file(path, miles.ENTRYPOINTS[name])
+    miles.patch_executor_package(tmp_path)
+    metrics = tmp_path / "miles/backends/training_utils/metrics/log_utils.py"
+    patch_advantage_distribution._patch_file(metrics)
+    assert patch_advantage_distribution.CALL_MARKER in metrics.read_text()
+    assert "WARNING" not in capsys.readouterr().out
+    for file in tmp_path.rglob("*.py"):
+        source = file.read_text()
+        compile(source, str(file), "exec")
+        if file != metrics:
+            assert miles.PREAMBLE_MARKER in source
+    async_source = (tmp_path / "train_async.py").read_text()
+    assert async_source.count("with _tg_time_phase('wait_for_next_rollout')") == 2

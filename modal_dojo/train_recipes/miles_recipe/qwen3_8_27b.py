@@ -19,11 +19,6 @@ class Qwen3_8_27B_Miles_LoRA_Recipe(MilesRecipe):
     """
 
     model_config_class: ClassVar[type[ModelConfig]] = Qwen3_8_27B
-    docker_image: str = (
-        "modalresearch/miles:dojo-dev-202610140350@sha256:"
-        "97438bed2a81d8e114f4e218331e9bfce8a8cb6e0d8eb21361261d8cf888903c"
-    )
-    miles_git_ref: str | None = "d33406f1139f1fa66305b17b9e91dfa110e3c4ce"
     miles_model_name: str = "qwen3.5-27B"
 
     gpu_type: str = "H200"
@@ -85,3 +80,16 @@ class Qwen3_8_27B_Miles_LoRA_Recipe(MilesRecipe):
     sglang_tool_call_parser: str | None = "qwen3_coder"
     sglang_reasoning_parser: str | None = "qwen3"
     sglang_lora_backend: str | None = "triton"
+
+
+@dataclass(config=ConfigDict(extra="forbid", arbitrary_types_allowed=True))
+class Qwen3_8_27B_Miles_LoRA_256k_Recipe(Qwen3_8_27B_Miles_LoRA_Recipe):
+    """The same recipe with a 262k context, trained at TP4 x DP2."""
+
+    tensor_model_parallel_size: int = 4
+    rollout_max_context_len: int = 262144
+    rollout_max_prompt_len: int = 229376
+    seq_length: int = 262144
+    max_position_embeddings: int = 262144
+    max_tokens_per_gpu: MicroBatchSize = 262144
+    sglang_context_length: int = 262144

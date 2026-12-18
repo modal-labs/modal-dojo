@@ -5,22 +5,23 @@ keeps the freed allocations cached, but torch_memory_saver resumes the KV pool
 through cuMemCreate, which cannot reclaim that cache. Miles calls onload_kv
 immediately after the checksum, so return the scratch memory to CUDA first.
 
-Image: radixark/miles:dsv41-h200-ea751aac8
-SGLang: 7e74b31b2668934cf89dbe15188a010fda381aba
+SGLang: 4ed519d1837bcf778e944535b0fc3ee381c104c8
 """
 
 from pathlib import Path
 
-TARGET = Path("/sgl-workspace/sglang/python/sglang/srt/utils/weight_checker.py")
+TARGET = Path(
+    "/sgl-workspace/sglang/python/sglang/srt/model_executor/weight_checker.py"
+)
 MARKER = "PATCHED_DEEPSEEK_V41_CHECKSUM_CACHE"
 OLD = """        overall = overall_checksum(checksums)
 
-        torch.cuda.synchronize()
+        current_platform.synchronize()
         elapsed = time.perf_counter() - start
 """
 NEW = f"""        overall = overall_checksum(checksums)
 
-        torch.cuda.synchronize()
+        current_platform.synchronize()
         # Release dequantization scratch before torch_memory_saver restores KV.
         torch.cuda.empty_cache()  # {MARKER}
         elapsed = time.perf_counter() - start
