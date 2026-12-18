@@ -1197,8 +1197,11 @@ def fastapi_app():
         except KeyError:
             result = None
         record = run.model_dump(mode="json")
+        # Runs launched by an older Dojo record their eval runs in their metadata; newer
+        # ones only in the results store, as each is submitted.
         evals = (record.get("metadata") or {}).get(METADATA_KEY)
-        if isinstance(evals, list):
+        saved = None
+        if isinstance(evals, list) or (record.get("config") or {}).get("modal_eval"):
             try:
                 saved = await vol_get(
                     MetadataStore.CHECKPOINT_EVAL_RESULTS,
@@ -1206,8 +1209,10 @@ def fastapi_app():
                     is_async=True,
                 )
             except KeyError:
-                saved = None
-            record["metadata"][METADATA_KEY] = with_saved_results(evals, saved)
+                pass
+        evals = with_saved_results(evals if isinstance(evals, list) else [], saved)
+        if evals:
+            record["metadata"] = {**(record.get("metadata") or {}), METADATA_KEY: evals}
         return build_run_summary(record, result)
 
     def _component_manifest(

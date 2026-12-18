@@ -52,6 +52,8 @@ if TYPE_CHECKING:
 
 TRAINING_RUNS_STORE_NAME = MetadataStore.TRAINING_RUNS.value
 CHECKPOINT_LOCATION_METADATA_KEY = "checkpoint_location"
+# How often waiting on a run with TrainConfig.eval submits the evals of checkpoints saved meanwhile.
+EVAL_SUBMIT_POLL_S = 60.0
 _TRANSIENT_MODAL_ERRORS = (
     ModalConnectionError,
     InternalError,
@@ -276,25 +278,65 @@ class TrainingRun(BaseModel):
     def evaluations(self) -> list[dict[str, Any]]:
         """The runs of the eval ``TrainConfig.eval`` submitted for this run's checkpoints, oldest first.
 
-        Each record has the ``checkpoint`` name, its ``step``, the ``eval_id``,
-        the Modal Evals ``job_id``, and the job's current ``status`` and its
-        report's ``cards``, plus ``error`` when they couldn't be read. Reading
-        them needs the modal-evals SDK. What's read is saved for the dashboard,
-        which charts the cards by step.
+        First submits a run for each due checkpoint saved since the last were
+        submitted. Each record has the ``checkpoint`` name, its ``step``, the
+        ``eval_id``, the Modal Evals ``job_id``, and the job's current
+        ``status`` and its report's ``cards``, plus ``error`` when they
+        couldn't be read. Reading them needs the modal-evals SDK. What's read
+        is saved for the dashboard, which charts the cards by step.
         """
         from modal_dojo.common.checkpoint_evals import (
             METADATA_KEY,
             current,
             save_results,
+            saved_results,
+            with_saved_results,
         )
 
+        self._submit_due_evals()
         self._reload()
+        # A run launched by an older Dojo recorded its runs, all submitted at launch, in its metadata.
         records = (self.metadata or {}).get(METADATA_KEY)
-        if not isinstance(records, list):
-            return []
+        records = with_saved_results(
+            records if isinstance(records, list) else [],
+            saved_results(self.training_run_id),
+        )
         read = current(records)
         save_results(self.training_run_id, read)
         return read
+
+    def _has_checkpoint_evals(self) -> bool:
+        """Whether the run was launched with a ``TrainConfig.eval`` submitted as checkpoints are saved."""
+        return isinstance(self.config, dict) and bool(self.config.get("modal_eval"))
+
+    def _submit_due_evals(self) -> None:
+        """Submit the eval's run on each due checkpoint saved so far, if the run has an eval."""
+        from modal_dojo.common.checkpoint_evals import submit_due
+
+        if not self._has_checkpoint_evals():
+            return
+        try:
+            submit_due(self.training_run_id)
+        except Exception as exc:  # noqa: BLE001 - waiting on training matters more
+            print(f"WARNING: couldn't submit the checkpoint evals: {exc}")
+
+    def _await_result(self, timeout: float | None) -> Any:
+        """The training call's result, submitting each due checkpoint's eval as it's saved meanwhile."""
+        if not self._has_checkpoint_evals():
+            return self.function_call.get(timeout=timeout)
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            poll = EVAL_SUBMIT_POLL_S
+            if deadline is not None:
+                poll = max(0.0, min(poll, deadline - time.monotonic()))
+            started = time.monotonic()
+            try:
+                return self.function_call.get(timeout=poll)
+            except TimeoutError:
+                # Raised at once, it's the training call's own error, not the poll's end.
+                if poll == 0 or time.monotonic() - started < poll / 2:
+                    raise
+            self._submit_due_evals()
 
     def latest_checkpoint(self) -> "Checkpoint | None":
         checkpoints = self.checkpoints()
@@ -379,8 +421,10 @@ class TrainingRun(BaseModel):
         try:
             if self._function_call is not None or self.function_call_id:
                 try:
-                    payload = self.function_call.get(timeout=timeout)
+                    payload = self._await_result(timeout)
                 except TimeoutError as exc:
+                    # The checkpoints saved since the last poll, before the caller gives up.
+                    self._submit_due_evals()
                     if not str(exc):
                         exc.args = (
                             f"Timed out after {timeout}s waiting for "
@@ -406,7 +450,12 @@ class TrainingRun(BaseModel):
                     if self.status is TrainingRunStatus.RUNNING:
                         self.status = TrainingRunStatus.FAILED
                         self.error_message = self.error_message or str(exc)
+                    if isinstance(exc, Exception):
+                        # Evaluate the checkpoints it saved before failing.
+                        self._submit_due_evals()
                     raise
+                # The last checkpoints are saved as training ends.
+                self._submit_due_evals()
                 self._reload()
                 if isinstance(payload, dict):
                     if payload.get("app_name"):
@@ -418,12 +467,17 @@ class TrainingRun(BaseModel):
                         self.metrics = metrics
                 return self
             deadline = None if timeout is None else time.monotonic() + timeout
+            last_submit = time.monotonic()
             while not self.done():
                 if deadline is not None and time.monotonic() >= deadline:
                     raise TimeoutError(
                         f"Timed out waiting for training_run_id={self.training_run_id}"
                     )
+                if time.monotonic() - last_submit >= EVAL_SUBMIT_POLL_S:
+                    self._submit_due_evals()
+                    last_submit = time.monotonic()
                 time.sleep(1.0)
+            self._submit_due_evals()
             return self
         finally:
             if self._status_display is not None:
@@ -454,7 +508,10 @@ class TrainingRun(BaseModel):
         while pending:
             still_running: list[TrainingRun] = []
             for run in pending:
-                if run.done():
+                done = run.done()
+                # Each run's eval, if it has one, on the checkpoints saved meanwhile.
+                run._submit_due_evals()
+                if done:
                     run.close()
                 else:
                     still_running.append(run)

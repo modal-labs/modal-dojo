@@ -38,6 +38,7 @@ def build_vllm_serve_app(
     checkpoints_volume: "Volume | str | None" = None,
     checkpoints_mount_path: str | None = None,
     unauthenticated: bool = False,
+    api_key_secret: str | None = None,
 ) -> "App":
     from modal import App, Image, Volume
 
@@ -93,12 +94,13 @@ def build_vllm_serve_app(
         scaledown_window=10 * 60,
         startup_timeout=startup_timeout,
         volumes=volumes,
-        secrets=hf_secrets(),
+        secrets=[*hf_secrets(), *serving.api_key_secrets(api_key_secret)],
         env={
             serving.SERVE_SPEC_ENV: json.dumps(
                 {
                     "model_path": model_path,
                     "served_model_name": served_model_name,
+                    **({"api_key": True} if api_key_secret else {}),
                     "port": vllm_port,
                     "n_gpu": n_gpu,
                     "extra_args": _extra,

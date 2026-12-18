@@ -523,6 +523,11 @@ async def init_training_run_record(
     metric_cfg = recipe.metrics
     try:
         run_record = await TrainingRun.from_id(training_run_id, is_async=True)
+        launched = run_record.config if isinstance(run_record.config, dict) else {}
+        if launched.get("modal_eval"):
+            # Set by the launcher: TrainingRun.wait() and evaluations() submit the run's
+            # checkpoint evals only when the stored config has it.
+            config_summary["modal_eval"] = launched["modal_eval"]
         run_record.modal_app_id = modal_app_id
         run_record.modal_app_url = modal_app_url
         run_record.config = config_summary

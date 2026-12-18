@@ -37,6 +37,7 @@ def build_sglang_serve_app(
     unauthenticated: bool = False,
     lora_adapter: tuple[str, str] | None = None,
     adapter_by_default: bool = False,
+    api_key_secret: str | None = None,
 ) -> "App":
     """Build the serving app.
 
@@ -44,6 +45,9 @@ def build_sglang_serve_app(
     volume. SGLang loads it beside ``model_path``, the base model, and applies
     it to requests whose ``model`` is ``<served_model_name>:<name>``, or to every
     request that selects no adapter when ``adapter_by_default`` is set.
+    With ``api_key_secret``, the name of a Modal Secret holding
+    ``DOJO_API_KEY``, SGLang accepts only requests that send that key as
+    ``Authorization: Bearer``.
     """
     from modal import App, Image, Volume
 
@@ -130,12 +134,13 @@ def build_sglang_serve_app(
         scaledown_window=recipe.scaledown_window,
         startup_timeout=startup_timeout,
         volumes=volumes,
-        secrets=hf_secrets(),
+        secrets=[*hf_secrets(), *serving.api_key_secrets(api_key_secret)],
         env={
             serving.SERVE_SPEC_ENV: json.dumps(
                 {
                     "model_path": model_path,
                     "served_model_name": served_model_name,
+                    **({"api_key": True} if api_key_secret else {}),
                     "request_model": request_model,
                     "default_adapter": (
                         lora_adapter[0] if lora_adapter and adapter_by_default else None
