@@ -273,3 +273,46 @@ def test_the_helper_writes_peft_where_it_exists_and_otherwise_the_sampler_adapte
         "weights": {"layers.0.q_proj.lora_A": 1},
         "lora_dropout": 0.0,
     }
+
+
+def _hub_cache(monkeypatch, tmp_path, snapshots: list[str]) -> str:
+    """A Hub cache holding ``org/base``'s snapshots and no ``refs/``."""
+    import huggingface_hub
+    import huggingface_hub.constants
+
+    root = tmp_path / "models--org--base" / "snapshots"
+    for name in snapshots:
+        (root / name).mkdir(parents=True)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path))
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", _no_refs)
+    return str(root)
+
+
+def _no_refs(*args, **kwargs):
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    raise LocalEntryNotFoundError("no refs/main")
+
+
+def test_a_cache_without_refs_resolves_to_its_only_snapshot(
+    monkeypatch, tmp_path
+) -> None:
+    root = _hub_cache(monkeypatch, tmp_path, ["abc123"])
+
+    assert checkpoint_convert._resolve_hf_path("org/base", None) == f"{root}/abc123"
+
+
+@pytest.mark.parametrize(
+    ("snapshots", "revision"),
+    [(["abc123", "def456"], None), ([], None), (["abc123"], "abc123")],
+    ids=["ambiguous", "missing", "pinned"],
+)
+def test_a_cache_without_refs_never_guesses(
+    monkeypatch, tmp_path, snapshots, revision
+) -> None:
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    _hub_cache(monkeypatch, tmp_path, snapshots)
+
+    with pytest.raises(LocalEntryNotFoundError):
+        checkpoint_convert._resolve_hf_path("org/base", revision)

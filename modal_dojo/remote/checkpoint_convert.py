@@ -22,11 +22,39 @@ COMMON_STATE_KEY = "common_state/shard_0_1"
 
 
 def _resolve_hf_path(model_ref: str, revision: str | None) -> str:
+    """The cached snapshot of ``model_ref`` at ``revision``, without going online.
+
+    With no revision, the Hub cache names the snapshot in ``refs/main``. A cache filled without
+    it (some of Dojo's are) still has the snapshot: when there's exactly one, that's the model.
+    """
     from huggingface_hub import snapshot_download
+    from huggingface_hub.constants import HF_HUB_CACHE
+
+    try:
+        from huggingface_hub.errors import LocalEntryNotFoundError
+    except ImportError:  # huggingface_hub < 0.23
+        from huggingface_hub.utils import LocalEntryNotFoundError
 
     if os.path.isabs(model_ref) and os.path.isdir(model_ref):
         return model_ref
-    return snapshot_download(model_ref, revision=revision, local_files_only=True)
+    try:
+        return snapshot_download(model_ref, revision=revision, local_files_only=True)
+    except LocalEntryNotFoundError:
+        if revision is not None:
+            raise
+        snapshots = os.path.join(
+            HF_HUB_CACHE, f"models--{model_ref.replace('/', '--')}", "snapshots"
+        )
+        found = sorted(os.listdir(snapshots)) if os.path.isdir(snapshots) else []
+        if len(found) != 1:
+            raise LocalEntryNotFoundError(
+                f"{model_ref} has no refs/main in the Hub cache and "
+                f"{len(found)} snapshots in {snapshots}; pin ModelConfig.revision to one."
+            ) from None
+        print(
+            f"{model_ref} has no refs/main in the Hub cache; using its only snapshot."
+        )
+        return os.path.join(snapshots, found[0])
 
 
 def legacy_input_dir(input_dir: str, staging_dir: str, hf_path: str) -> str:
