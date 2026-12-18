@@ -403,6 +403,9 @@ class MilesRecipe(BaseTrainRecipe):
             Function applied to rewards after generation and shipped by value.
         rollout_function:
             Custom rollout loop passed through ``--rollout-function-path``.
+            Under ``sft_loss`` it replaces Miles' SFT rollout, with no
+            rollout engines running, so it must build SFT samples itself.
+            Unset an RL rollout function before switching a recipe to SFT.
         custom_rollout_log_function:
             Function called with each rollout's data after dashboard and phase
             reporting.
@@ -818,6 +821,15 @@ class MilesRecipe(BaseTrainRecipe):
             )
         return True
 
+    def _sequence_limit(self) -> int | None:
+        """The context limit SFT replay enforces, as Miles will read it."""
+        overrides = super()._escape_hatch_values()
+        for name in ("max_seq_len", "rollout_max_context_len"):
+            raw = overrides.get(name, getattr(self, name, None))
+            if isinstance(raw, int) and not isinstance(raw, bool):
+                return raw
+        return None
+
     def _escape_hatch_values(self) -> dict[str, Any]:
         """Derive trainer-only SFT settings without changing the RL preset."""
         cfg = dict(super()._escape_hatch_values())
@@ -1087,7 +1099,8 @@ class MilesRecipe(BaseTrainRecipe):
         ):
             raise DojoConfigError(
                 f"{type(self).__name__} requires loss_mask_type='qwen3_5' for "
-                "SFT, but Miles only supports qwen/qwen3/distill_qwen. Use a "
+                "SFT, but Miles only supports qwen/qwen3/distill_qwen. Use "
+                "loss_mask_type='pretokenized' with token IDs and masks, or a "
                 "Slime recipe for SFT on this model."
             )
         _apply_loss_type_fields(

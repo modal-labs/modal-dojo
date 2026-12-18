@@ -91,6 +91,21 @@ def test_raw_replay_keeps_the_input_column(monkeypatch, tmp_path, input_column):
     assert row[dataset.input_key()] == [{"role": "user", "content": ""}]
 
 
+def test_overlong_rows_fail_at_materialization():
+    metadata = {"input_ids": [1, 2, 3], "loss_mask": [0, 1, 1]}
+    assert list(
+        _SftDataset(TokenRows(metadata), pretokenized=True, max_tokens=3).rows()
+    )
+    dataset = _SftDataset(TokenRows(metadata), pretokenized=True, max_tokens=2)
+    with pytest.raises(DojoConfigError, match="SFT row 0 has 3 tokens"):
+        list(dataset.rows())
+    # A cached file skips row validation, so a new limit must not reuse it.
+    assert (
+        dataset.cache_key()
+        != _SftDataset(TokenRows(metadata), pretokenized=True).cache_key()
+    )
+
+
 def test_replay_metadata_key_cannot_be_the_prompt_column():
     with pytest.raises(DojoConfigError, match="reserved"):
         _SftDataset(

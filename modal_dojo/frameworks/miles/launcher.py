@@ -392,6 +392,7 @@ def build_miles_app(
             dataset,
             pretokenized=miles._sft_replays_tokens(),
             metadata_key=sft_config.get("metadata_key", "metadata"),
+            max_tokens=miles._sequence_limit(),
         )
     dataset_path = MilesRecipe._resolve_data_paths(dataset)
     eval_dataset_path = (

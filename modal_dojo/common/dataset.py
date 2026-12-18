@@ -135,6 +135,7 @@ class _SftDataset(DatasetConfig):
         *,
         pretokenized: bool = False,
         metadata_key: str = "metadata",
+        max_tokens: int | None = None,
     ) -> None:
         if (
             isinstance(inner, HuggingFaceDataset)
@@ -155,6 +156,7 @@ class _SftDataset(DatasetConfig):
         self._inner = inner
         self._pretokenized = pretokenized
         self._metadata_key = metadata_key
+        self._max_tokens = max_tokens
 
     def __getattr__(self, name: str) -> Any:
         if name == "_inner":
@@ -164,7 +166,8 @@ class _SftDataset(DatasetConfig):
     def cache_key(self) -> str | None:
         key = self._inner.cache_key()
         if key is not None and self._pretokenized:
-            return f"{key}:sft-replay-v2:{self._metadata_key}"
+            # A cached file skips row validation, so the limit is part of the key.
+            return f"{key}:sft-replay-v2:{self._metadata_key}:{self._max_tokens}"
         return None if key is None else f"{key}:sft"
 
     def input_key(self) -> str:
@@ -185,9 +188,15 @@ class _SftDataset(DatasetConfig):
                 from modal_dojo.common.sft_replay import validate_pretokenized
 
                 try:
-                    validate_pretokenized(row.get(self._metadata_key))
+                    ids, _ = validate_pretokenized(row.get(self._metadata_key))
                 except DojoConfigError as exc:
                     raise DojoConfigError(f"SFT row {index}: {exc}") from exc
+                # Replay rejects these too, but only once training reaches them.
+                if self._max_tokens is not None and len(ids) > self._max_tokens:
+                    raise DojoConfigError(
+                        f"SFT row {index} has {len(ids)} tokens, exceeding the "
+                        f"context limit {self._max_tokens}; split it before training"
+                    )
                 # Miles' processors need a nonempty conversation even though
                 # replay uses only the token metadata, with chat templating off.
                 yield {**row, self.input_key(): [{"role": "user", "content": ""}]}

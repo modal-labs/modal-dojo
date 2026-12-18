@@ -339,6 +339,18 @@ def test_miles_pretokenized_conflicts_with_custom_rollout(kwargs) -> None:
         recipe.cli_args()
 
 
+def test_miles_sequence_limit_matches_replay() -> None:
+    from modal_dojo.train_recipes.miles_recipe.qwen4_35b import (
+        Qwen4_35B_Miles_LoRA_Recipe,
+    )
+
+    assert MilesRecipe()._sequence_limit() is None
+    hatch = MilesRecipe(extra_config={"rollout_max_context_len": 2048})
+    assert hatch._sequence_limit() == 2048
+    assert Qwen3_8_27B_Miles_LoRA_Recipe()._sequence_limit() == 131072
+    assert Qwen4_35B_Miles_LoRA_Recipe()._sequence_limit() == 131072
+
+
 def test_miles_qwen3_8_sft_needs_replay_and_disables_fully_async(tmp_path) -> None:
     import yaml
 
