@@ -8,6 +8,11 @@ import types
 
 CONVERT_COMPLETE_MARKER = ".training_gym_convert_complete"
 NATIVE_LORA_CONVERTER_PATH = "/root/convert_native_lora_to_peft.py"
+# The file Miles writes in an adapter directory, its native-LoRA checkpoint format; legacy saves are
+# per-rank ``adapter_megatron_rank*.pt`` shards instead.
+ADAPTER_DIR_PARAMETRIZATION = "adapter_parametrization.json"
+# Where Miles's images keep its checkout.
+MILES_CHECKOUT = "/root/miles"
 # Megatron's legacy torch_dist format keeps the checkpoint's common state (its args among it) in
 # common.pt, which slime's converter reads. Its current format, which Miles's images save, keeps
 # that state as one sharded object inside the checkpoint instead
@@ -239,7 +244,13 @@ def convert_native_lora_to_peft(
     revision: str | None,
     checkpoints_volume_name: str,
 ) -> str:
-    """Convert a Miles native-LoRA adapter directory to a PEFT adapter."""
+    """Convert a Miles native-LoRA checkpoint to an adapter SGLang serves.
+
+    An adapter directory converts with Miles's own reader and exports, which needs the training
+    run's image; legacy per-rank shards convert with Dojo's converter.
+    """
+    import importlib.util
+    import shlex
     import subprocess
 
     import modal
@@ -247,19 +258,29 @@ def convert_native_lora_to_peft(
     checkpoints_volume = modal.Volume.from_name(checkpoints_volume_name)
     checkpoints_volume.reload()
     hf_path = _resolve_hf_path(model_ref, revision)
-    subprocess.run(
-        [
-            "python",
-            NATIVE_LORA_CONVERTER_PATH,
-            "--input-dir",
-            input_dir,
-            "--output-dir",
-            output_dir,
-            "--origin-hf-dir",
-            hf_path,
-        ],
-        check=True,
+    paths = (
+        f"--input-dir {shlex.quote(input_dir)} "
+        f"--output-dir {shlex.quote(output_dir)} "
+        f"--origin-hf-dir {shlex.quote(hf_path)}"
     )
+    if os.path.isfile(os.path.join(input_dir, ADAPTER_DIR_PARAMETRIZATION)):
+        helper = "modal_dojo.frameworks.miles.modal_helpers.convert_adapter_dir_to_peft"
+        spec = importlib.util.find_spec(helper)
+        if spec is None or not spec.origin:
+            raise RuntimeError(f"{helper} is missing")
+        if not os.path.isdir(MILES_CHECKOUT):
+            raise RuntimeError(
+                f"{input_dir} is a Miles adapter directory, which converts only on the "
+                "image of the run that saved it, and this image has no Miles checkout."
+            )
+        cmd = (
+            f"cd {MILES_CHECKOUT} && PYTHONPATH=/root/Megatron-LM:{MILES_CHECKOUT} "
+            f"python {shlex.quote(spec.origin)} {paths}"
+        )
+    else:
+        cmd = f"python {NATIVE_LORA_CONVERTER_PATH} {paths}"
+    print(f"Converting LoRA adapter for serving: {cmd}")
+    subprocess.run(["bash", "-c", cmd], check=True)
     with open(os.path.join(output_dir, CONVERT_COMPLETE_MARKER), "w"):
         pass
     checkpoints_volume.commit()

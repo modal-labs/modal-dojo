@@ -288,6 +288,7 @@ class CustomDeployment(BaseModel):
                     model,
                     checkpoint.checkpoints_volume_name,
                     checkpoint.checkpoints_mount_path or _CHECKPOINTS_MOUNT_FALLBACK,
+                    training_run_id=checkpoint.training_run_id,
                 )
 
         if adapter_path is None and checkpoint is not None and checkpoint.path:
