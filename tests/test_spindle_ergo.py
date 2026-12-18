@@ -104,7 +104,11 @@ def test_ergo_lora_256k_samples_while_it_trains(monkeypatch):
         input_format="messages",
     )
     recipe = ergo_lora_256k(
-        dataset, lambda response, label: 0.0, batch_size=4, learning_rate=5e-5
+        dataset,
+        lambda response, label: 0.0,
+        batch_size=4,
+        learning_rate=5e-5,
+        base_url="https://example.modal.run",
     )
     config = recipe.program.config
     assert (config.model_name, config.renderer_name) == ("Amazon-FMR/Ergo-bf16", "ergo")
@@ -119,6 +123,7 @@ def test_ergo_lora_256k_samples_while_it_trains(monkeypatch):
     )
     assert config.async_config.groups_per_batch == 4
     assert config.async_config.max_steps_off_policy == 3
+    assert config.base_url == recipe.base_url == "https://example.modal.run"
     assert recipe.requirements.context_length == 262144
 
 

@@ -126,7 +126,7 @@ def _decode_turns(tokenizer, trajectory) -> list[dict[str, str]]:
 class _Reporter:
     """Phases, metrics, timing and training rollouts from tinker-cookbook RL."""
 
-    def __init__(self, ctx, tokenizer, asynchronous=False):
+    def __init__(self, ctx, tokenizer, asynchronous):
         self.ctx = ctx
         self.run = ctx.run
         self.tokenizer = tokenizer

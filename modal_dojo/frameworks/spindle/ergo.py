@@ -38,14 +38,8 @@ _LABELS = {
     "tool": "CodeExecutor",
     "function": "CodeExecutor",
 }
-_OPEN, _REASONING_OPEN, _REASONING_CLOSE, _CALL_OPEN, _CALL_CLOSE, _CLOSE = (
-    "<ctrl0>",
-    "<ctrl1>",
-    "<ctrl2>",
-    "<ctrl3>",
-    "<ctrl4>",
-    "<ctrl100>",
-)
+_CONTROLS = ("<ctrl0>", "<ctrl1>", "<ctrl2>", "<ctrl3>", "<ctrl4>", "<ctrl100>")
+_OPEN, _REASONING_OPEN, _REASONING_CLOSE, _CALL_OPEN, _CALL_CLOSE, _CLOSE = _CONTROLS
 
 
 @cache
@@ -112,18 +106,7 @@ class ErgoRenderer(Renderer):
 
     def __init__(self, tokenizer):
         super().__init__(tokenizer)
-        ids = {
-            name: tokenizer.convert_tokens_to_ids(name)
-            for name in (
-                _OPEN,
-                _REASONING_OPEN,
-                _REASONING_CLOSE,
-                _CALL_OPEN,
-                _CALL_CLOSE,
-                _CLOSE,
-            )
-        }
-        self._ids = ids
+        self._ids = {name: tokenizer.convert_tokens_to_ids(name) for name in _CONTROLS}
 
     @property
     def has_extension_property(self) -> bool:
