@@ -125,9 +125,23 @@ class DatasetConfig(ABC):
             )
 
 
+_SFT_REPLAY_PROMPT_KEY = "_dojo_sft_replay_prompt"
+
+
 class _SftDataset(DatasetConfig):
-    def __init__(self, inner: DatasetConfig) -> None:
-        if isinstance(inner, HuggingFaceDataset) and inner.input_format == "raw":
+    def __init__(
+        self,
+        inner: DatasetConfig,
+        *,
+        pretokenized: bool = False,
+        metadata_key: str = "metadata",
+        max_tokens: int | None = None,
+    ) -> None:
+        if (
+            isinstance(inner, HuggingFaceDataset)
+            and inner.input_format == "raw"
+            and not pretokenized
+        ):
             raise DojoConfigError(
                 "input_format='raw' is not supported with loss_type='sft_loss'"
             )
@@ -135,7 +149,14 @@ class _SftDataset(DatasetConfig):
             raise DojoConfigError(
                 "HarborTasks is not supported with loss_type='sft_loss'"
             )
+        if pretokenized and metadata_key == _SFT_REPLAY_PROMPT_KEY:
+            raise DojoConfigError(
+                f"metadata_key {metadata_key!r} is reserved for SFT token replay"
+            )
         self._inner = inner
+        self._pretokenized = pretokenized
+        self._metadata_key = metadata_key
+        self._max_tokens = max_tokens
 
     def __getattr__(self, name: str) -> Any:
         if name == "_inner":
@@ -144,9 +165,17 @@ class _SftDataset(DatasetConfig):
 
     def cache_key(self) -> str | None:
         key = self._inner.cache_key()
+        if key is not None and self._pretokenized:
+            # A cached file skips row validation, so the limit is part of the key.
+            return f"{key}:sft-replay-v2:{self._metadata_key}:{self._max_tokens}"
         return None if key is None else f"{key}:sft"
 
     def input_key(self) -> str:
+        # Replay reads only the token metadata. Its placeholder prompt gets a
+        # column of its own, since a raw dataset's input column is arbitrary
+        # and may even be the metadata column.
+        if self._pretokenized:
+            return _SFT_REPLAY_PROMPT_KEY
         return self._inner.input_key()
 
     def label_key(self) -> str | None:
@@ -154,7 +183,24 @@ class _SftDataset(DatasetConfig):
 
     def rows(self) -> Iterable[DatasetRow]:
         input_key, label_key = self._inner.input_key(), self._inner.label_key()
-        for row in self._inner.rows():
+        for index, row in enumerate(self._inner.rows()):
+            if self._pretokenized:
+                from modal_dojo.common.sft_replay import validate_pretokenized
+
+                try:
+                    ids, _ = validate_pretokenized(row.get(self._metadata_key))
+                except DojoConfigError as exc:
+                    raise DojoConfigError(f"SFT row {index}: {exc}") from exc
+                # Replay rejects these too, but only once training reaches them.
+                if self._max_tokens is not None and len(ids) > self._max_tokens:
+                    raise DojoConfigError(
+                        f"SFT row {index} has {len(ids)} tokens, exceeding the "
+                        f"context limit {self._max_tokens}; split it before training"
+                    )
+                # Miles' processors need a nonempty conversation even though
+                # replay uses only the token metadata, with chat templating off.
+                yield {**row, self.input_key(): [{"role": "user", "content": ""}]}
+                continue
             messages = row.get(input_key)
             if messages is None:
                 raise DojoConfigError(
