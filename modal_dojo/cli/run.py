@@ -853,9 +853,11 @@ def set_steps_command(
             exit_code=ExitCode.BACKEND,
             **details,
         )
-    if status in {"superseded", "not_applied"}:
+    if status in {"superseded", "not_applied", "failed"}:
         if status == "superseded":
             reason = "a newer target replaced it"
+        elif status == "failed":
+            reason = "the run failed before reaching it"
         elif observed and observed.stop_reason == "budget":
             reason = "the run's Budget ended training first"
         else:

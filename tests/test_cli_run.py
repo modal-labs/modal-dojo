@@ -771,3 +771,10 @@ def test_set_steps_wait_reports_a_target_the_budget_preempted(monkeypatch):
     result = _invoke_set_steps(monkeypatch, run, "--wait")
     assert result.exit_code == 1
     assert "Budget ended training first" in result.output
+
+
+def test_set_steps_wait_reports_a_failed_run_as_not_applied(monkeypatch):
+    run = FakeControlRun(polls=1, phase="failed")
+    result = _invoke_set_steps(monkeypatch, run, "--wait")
+    assert result.exit_code == 1
+    assert "the run failed before reaching it" in result.output

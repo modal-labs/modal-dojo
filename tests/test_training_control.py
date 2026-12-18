@@ -279,3 +279,21 @@ def test_actor_critic_stop_targets_start_after_critic_only_steps(monkeypatch, na
     saves = [e for e in events if e[0].startswith("save_")]
     assert saves == [("save_actor", 3, True), ("save_critic", 3, True)]
     assert state.phase == "stopped"
+
+
+def test_final_acknowledgment_retries_transient_publish_errors(monkeypatch):
+    import modal
+
+    monkeypatch.setattr(run_control.time, "sleep", lambda seconds: None)
+    failures = iter([True, True, False, False])
+    publish = FakeStore.publish
+
+    def flaky(self, state, *, durable=False):
+        if state.phase == "completed" and next(failures):
+            raise modal.exception.ConnectionError("transient")
+        publish(self, state, durable=durable)
+
+    monkeypatch.setattr(FakeStore, "publish", flaky)
+    events, state = _run_slime(monkeypatch, "slime_train", num_rollout=2)
+    assert state.phase == "completed"
+    assert events[-1] == ("dispose",)

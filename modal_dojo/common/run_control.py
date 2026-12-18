@@ -25,6 +25,9 @@ from modal_dojo.common.budget import BUDGET_ENV
 logger = logging.getLogger(__name__)
 CONTROL_DICT = "modal-dojo-run-control"
 CONTROL_VERSION = 2
+# The launcher requires the driver's final acknowledgment, so a transient
+# outage at the start or end of training must not fail the run outright.
+_PUBLISH_ATTEMPTS = 5
 
 
 class StopRequest(BaseModel):
@@ -208,8 +211,7 @@ class TrainingController:
                     "Stop target already reached but no resume checkpoint is loaded."
                 )
             self.checkpoint_saved(path=args.load)
-        if self.store is not None:
-            self.store.publish(self.state, durable=True)
+        self._publish_required()
 
     @classmethod
     async def create_async(cls, args: Any) -> TrainingController:
@@ -232,6 +234,24 @@ class TrainingController:
         while not self.finished and step < self.target_steps:
             yield step
             step += 1
+
+    def _publish_required(self) -> None:
+        """Publish a state the launcher depends on, retrying transient errors."""
+        if self.store is None:
+            return
+        for attempt in range(_PUBLISH_ATTEMPTS):
+            try:
+                self.store.publish(self.state, durable=True)
+            except (modal.exception.Error, OSError):
+                if attempt == _PUBLISH_ATTEMPTS - 1:
+                    raise
+                logger.warning(
+                    "Unable to publish run control; retrying.", exc_info=True
+                )
+                time.sleep(2**attempt)
+            else:
+                self._dirty = False
+                return
 
     def _publish_progress(self) -> None:
         """Retry failed acknowledgments without interrupting a checkpoint save."""
@@ -314,8 +334,7 @@ class TrainingController:
         self.state.phase = (
             "stopped" if self.state.stop_reason == "request" else "completed"
         )
-        if self.store is not None:
-            self.store.publish(self.state, durable=True)
+        self._publish_required()
 
     async def finish_async(self) -> None:
         await asyncio.to_thread(self.finish)
