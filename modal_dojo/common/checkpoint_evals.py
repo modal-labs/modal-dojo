@@ -434,14 +434,17 @@ def _submit(
     }
 
 
+# A step whose submission fails this many times, such as a checkpoint that can't be served, is left out.
+SUBMIT_ATTEMPTS = 5
 _warned_no_settings: set[str] = set()
 
 
 def submit_due(training_run_id: str) -> None:
     """Submit the eval's run on each due checkpoint the run has saved, unless one was submitted.
 
-    A step that fails to submit is tried again on the next call. Two launchers
-    submitting the same step submit one run: its idempotency key is the step's.
+    A step that fails to submit is tried again on the next call, up to
+    ``SUBMIT_ATTEMPTS`` times. Two launchers submitting the same step submit one
+    run: its idempotency key is the step's.
     """
     from modal_dojo.common.run import TrainingRun
 
@@ -456,7 +459,9 @@ def submit_due(training_run_id: str) -> None:
             )
         return
     evaluation = settings["eval"]
-    submitted = saved_results(training_run_id).get("submitted") or {}
+    saved = saved_results(training_run_id)
+    submitted = saved.get("submitted") or {}
+    failures = saved.get("failures") or {}
     run = TrainingRun.from_id(training_run_id)
     for checkpoint in run.checkpoints():
         iteration = parse_torch_dist_iteration(checkpoint.name)
@@ -468,28 +473,43 @@ def submit_due(training_run_id: str) -> None:
             step % evaluation["every_n_steps"]
             or step <= evaluation["after_step"]
             or str(step) in submitted
+            or failures.get(str(step), 0) >= SUBMIT_ATTEMPTS
         ):
             continue
         try:
             record = _submit(training_run_id, step, checkpoint, settings, run)
-        except Exception as exc:  # noqa: BLE001 - retried on the next call
+        except Exception as exc:  # noqa: BLE001 - retried on a later call
+            failures[str(step)] = failures.get(str(step), 0) + 1
+            then = (
+                "and will be retried"
+                if failures[str(step)] < SUBMIT_ATTEMPTS
+                else f"after {SUBMIT_ATTEMPTS} attempts, and won't be retried"
+            )
             print(
                 f"WARNING: the Modal eval of {training_run_id} step {step} wasn't "
-                f"submitted, and will be retried: {type(exc).__name__}: {exc}"
+                f"submitted, {then}: {type(exc).__name__}: {exc}"
             )
+            _save(training_run_id, "failures", failures)
             continue
         print(
             f"Submitted the Modal eval of {training_run_id} step {step}: {record['url']}"
         )
         submitted[str(step)] = record
-        # Saved as each is submitted, and apart from the run's metadata, which the
-        # training run's own handle writes back over as it saves.
-        saved = saved_results(training_run_id)
-        vol_put(
-            MetadataStore.CHECKPOINT_EVAL_RESULTS,
-            training_run_id,
-            {**saved, "submitted": {**(saved.get("submitted") or {}), **submitted}},
-        )
+        _save(training_run_id, "submitted", submitted)
+
+
+def _save(training_run_id: str, key: str, values: dict[str, Any]) -> None:
+    """Merge ``values`` into the run's results store under ``key``.
+
+    Saved as each step is tried, and apart from the run's metadata, which the
+    training run's own handle writes back over as it saves.
+    """
+    saved = saved_results(training_run_id)
+    vol_put(
+        MetadataStore.CHECKPOINT_EVAL_RESULTS,
+        training_run_id,
+        {**saved, key: {**(saved.get(key) or {}), **values}},
+    )
 
 
 def current(records: list[dict[str, Any]]) -> list[dict[str, Any]]:

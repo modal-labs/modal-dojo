@@ -258,12 +258,34 @@ def test_a_checkpoint_that_fails_to_submit_is_tried_again(
     assert "will be retried: RuntimeError: Modal Evals is unavailable" in (
         capsys.readouterr().out
     )
-    assert checkpoint_evals.saved_results("run-1") == {}
+    assert checkpoint_evals.saved_results("run-1") == {"failures": {"40": 1}}
 
     evals.failing = set()
     checkpoint_evals.submit_due("run-1")
     assert [r["name"] for r in evals.submitted] == ["run-1 step 40"]
     assert list(checkpoint_evals.saved_results("run-1")["submitted"]) == ["40"]
+
+
+def test_a_checkpoint_that_keeps_failing_to_submit_is_left_out(
+    fake_volume, serving, run, dashboard, evals, capsys
+):
+    # Say its server can't be deployed: each attempt costs a conversion.
+    run.saves = [39]
+    checkpoint_evals.start(_train_config(), "run-1")
+    evals.failing = {"run-1 step 40"}
+
+    for _ in range(checkpoint_evals.SUBMIT_ATTEMPTS + 2):
+        checkpoint_evals.submit_due("run-1")
+
+    out = capsys.readouterr().out
+    assert out.count("wasn't submitted") == checkpoint_evals.SUBMIT_ATTEMPTS
+    assert (
+        f"after {checkpoint_evals.SUBMIT_ATTEMPTS} attempts, and won't be retried"
+        in out
+    )
+    assert checkpoint_evals.saved_results("run-1")["failures"] == {
+        "40": checkpoint_evals.SUBMIT_ATTEMPTS
+    }
 
 
 def test_only_checkpoints_after_the_run_s_start_are_evaluated(
