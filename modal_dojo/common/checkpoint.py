@@ -14,6 +14,7 @@ from modal import Volume
 from modal.exception import NotFoundError
 
 from modal_dojo.common.errors import DojoConfigError
+from modal_dojo.common.framework import Framework
 from modal_dojo.common.models import ModelConfig
 from modal_dojo.common.run import TrainingRun
 from modal_dojo.common.torch_dist_checkpoint import (
@@ -316,6 +317,27 @@ def _conversion_gpu_spec(
     return f"{gpu}:{n_gpu}" if n_gpu > 1 else str(gpu)
 
 
+def _converter(checkpoint: Checkpoint) -> tuple[modal.Image, str]:
+    """The image and framework to convert ``checkpoint`` with.
+
+    A Miles run's checkpoint converts on the run's own image, with Miles's converter, which knows
+    the weight layouts that image saves (Qwen3.5's linear attention, say); slime's doesn't.
+    """
+    from modal_dojo.frameworks.slime.launcher import _build_slime_base_image
+
+    run = None
+    if run_id := getattr(checkpoint, "training_run_id", ""):
+        try:
+            run = TrainingRun.from_id(run_id)
+        except KeyError:
+            pass
+    if run is not None and run.framework is Framework.MILES and run.image_id:
+        image = modal.Image.from_id(run.image_id)
+        return image.add_local_python_source("modal_dojo", copy=True), "miles"
+    image = _build_slime_base_image()
+    return image.add_local_python_source("modal_dojo", copy=True), "slime"
+
+
 def convert_megatron_checkpoint_to_hf(
     checkpoint: Checkpoint,
     model: ModelConfig,
@@ -373,10 +395,9 @@ def convert_megatron_checkpoint_to_hf(
     hf_cache_volume = Volume.from_name(_HF_CACHE_VOLUME_NAME, create_if_missing=True)
     checkpoints_volume = volume
     from modal_dojo.common import hf_secrets
-    from modal_dojo.frameworks.slime.launcher import _build_slime_base_image
 
-    image = _build_slime_base_image().add_local_python_source("modal_dojo", copy=True)
     conversion_app = modal.App("training-gym-checkpoint-convert")
+    image, framework = _converter(checkpoint)
     gpu_spec = _conversion_gpu_spec(checkpoint, recipe)
 
     convert_megatron_to_hf = conversion_app.function(
@@ -401,6 +422,7 @@ def convert_megatron_checkpoint_to_hf(
                 revision=model.revision,
                 hf_cache_volume_name=_HF_CACHE_VOLUME_NAME,
                 checkpoints_volume_name=checkpoints_volume_name,
+                framework=framework,
             )
 
     return Checkpoint(
