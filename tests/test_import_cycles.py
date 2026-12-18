@@ -131,11 +131,12 @@ def test_module_imports_alone(
         # Checked for cycles above, which is all this test can assert here.
         return
 
-    if module == "modal_dojo.frameworks.spindle.dataset_builders" and (
-        importlib.util.find_spec("tinker_cookbook") is None
-    ):
+    if module in (
+        "modal_dojo.frameworks.spindle.dataset_builders",
+        "modal_dojo.frameworks.spindle.ergo",
+    ) and (importlib.util.find_spec("tinker_cookbook") is None):
         pytest.skip(
-            "Install modal-dojo[spindle] to check optional tinker-cookbook builders"
+            "Install modal-dojo[spindle] to check optional tinker-cookbook modules"
         )
 
     pytest.fail(f"importing {module} first fails:\n{stderr}")
