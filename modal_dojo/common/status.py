@@ -4,23 +4,6 @@ from enum import Enum
 from typing import TypeAlias
 
 
-class SlimeStatus(str, Enum):
-    INITIALIZING = "initializing"
-    DOWNLOAD_MODEL = "download_model"
-    CONVERT_MODEL = "convert_model"
-    PREPARE_DATASET = "prepare_dataset"
-    ROLLOUT_INITIALIZING = "initialize_rollouts"
-    ROLLOUT_LOGGING = "generate_rollouts"
-    EVAL_ROLLOUT_LOGGING = "evaluate_rollouts"
-    COMPUTE_LOG_PROBS = "compute_log_probs"
-    OPTIMIZER_STEP = "optimizer_step"  # before train step
-    WEIGHT_SYNC = "weight_sync"
-    OFFLOAD_ROLLOUT = "offload_rollout"
-    OFFLOAD_TRAIN = "offload_train"
-    CHECKPOINT_SAVE = "checkpoint_save"
-    TRAINING = "training"
-
-
 class MilesStatus(str, Enum):
     INITIALIZING = "initializing"
     DOWNLOAD_MODEL = "download_model"
@@ -47,7 +30,7 @@ class SpindleStatus(str, Enum):
     SAVE_CHECKPOINT_AND_GET_SAMPLING_CLIENT = "save_checkpoint_and_get_sampling_client"
 
 
-FrameworkStatus: TypeAlias = SlimeStatus | MilesStatus | SpindleStatus
+FrameworkStatus: TypeAlias = MilesStatus | SpindleStatus
 
 
 def resolve_framework_status(phase: str, framework: str) -> FrameworkStatus | None:
@@ -55,7 +38,11 @@ def resolve_framework_status(phase: str, framework: str) -> FrameworkStatus | No
 
     Returns ``None`` for a phase the framework doesn't know.
     """
-    enums = {"miles": MilesStatus, "slime": SlimeStatus, "spindle": SpindleStatus}
+    enums = {
+        "miles": MilesStatus,
+        "slime": MilesStatus,
+        "spindle": SpindleStatus,
+    }
     if framework.strip().lower() not in enums:
         raise ValueError(f"Invalid framework string detected: {framework}")
 

@@ -38,12 +38,12 @@ def convert_megatron_to_hf(
     hf_path = _resolve_hf_path(model_ref, revision)
 
     spec = importlib.util.find_spec(
-        "modal_dojo.frameworks.slime.modal_helpers.convert_torch_dist_to_hf"
+        "modal_dojo.frameworks.miles.modal_helpers.convert_torch_dist_to_hf"
     )
     convert_script = spec.origin if spec else None
     if convert_script in (None, ""):
         raise RuntimeError(
-            "modal_dojo.frameworks.slime.modal_helpers.convert_torch_dist_to_hf is missing"
+            "modal_dojo.frameworks.miles.modal_helpers.convert_torch_dist_to_hf is missing"
         )
     cmd = (
         f"python {convert_script} "

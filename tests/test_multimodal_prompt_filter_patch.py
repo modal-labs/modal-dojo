@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from modal_dojo.frameworks.slime.modal_helpers.patches import (
+from modal_dojo.frameworks.miles.modal_helpers.patches import (
     patch_multimodal_prompt_filter as patcher,
 )
 

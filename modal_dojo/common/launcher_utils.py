@@ -1,9 +1,8 @@
-"""Framework-agnostic Modal launcher utilities shared by slime and miles.
+"""Modal launcher utilities used by the Miles launcher.
 
-Both frameworks' ``modal_helpers/utils.py`` are thin wrappers over these
-implementations; they pass framework-specific parametrization (extended MoE
-conversion args, the model-script attribute name, single-rank MTP handling) so
-the shared logic stays in one place.
+Miles' ``modal_helpers/utils.py`` is a thin wrapper over these implementations,
+with framework-specific parametrization (extended MoE conversion args, the
+model-script attribute name, single-rank MTP handling).
 """
 
 from __future__ import annotations
@@ -224,8 +223,6 @@ def _append_extended_arch_args(extra_args: list[str], arch: Any) -> None:
         extra_args.append(f"--spec {' '.join(arch.megatron_spec)}")
     if arch.apply_layernorm_1p:
         extra_args.append("--apply-layernorm-1p")
-    if arch.use_gated_attention:
-        extra_args.append("--use-gated-attention")
     if arch.attention_output_gate:
         extra_args.append("--attention-output-gate")
 
@@ -385,14 +382,14 @@ REDACTED = "[redacted]"
 # Substrings that mark a name as credential-bearing. Matched against the
 # lowercased name, so upper-case env var names in ``train_env_vars``
 # (``HF_TOKEN``, ``AWS_SECRET_ACCESS_KEY``) and header keys in
-# ``sglang_request_params`` (``Authorization``) are covered too.
+# ``sglang_config`` (``Authorization``) are covered too.
 #
 # Deliberately substring rather than exact: the recipe dataclasses declare no
 # credential fields at all today (the only key/token-ish names are
 # ``multimodal_keys``, ``max_tokens_per_gpu``, ``calculate_per_token_loss`` and
 # ``rollout_stop_token_ids`` — none secret). Every real credential arrives
 # through a free-form dict (``extra_config``, ``train_env_vars``,
-# ``sglang_config``, ``eval_config``, ``sglang_request_params``) under a key
+# ``sglang_config``, ``eval_config``) under a key
 # name we do not control, so recall matters more than brevity here.
 _SENSITIVE_NAME_MARKERS = (
     "api_key",
@@ -496,8 +493,8 @@ def serialize_recipe_params(
 ) -> dict[str, Any]:
     """The recipe's effective CLI flags, serialized for the dashboard run record.
 
-    Framework-agnostic: any recipe implementing ``_fields`` works, so slime and
-    miles runs get the same parameter table.
+    Framework-agnostic: any recipe implementing ``_fields`` works, so miles
+    runs get the same parameter table.
     """
     result = {
         key: serialize_recipe_param_value(key, value)

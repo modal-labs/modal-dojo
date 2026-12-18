@@ -81,9 +81,12 @@ async def run_arcade_sandbox(config, endpoint, sample, sampling_params, inferenc
             await asyncio.shield(sandbox.terminate.aio())
 ```
 
-Finally, the rollout function serves the `/move` endpoint through a [Modal Tunnel](https://modal.com/docs/guide/tunnels), and our custom generate hook passes the tunnel's URL to a new Sandbox for each fight.
+Finally, the rollout function serves the `/move` endpoint through a [Modal Tunnel](https://modal.com/docs/guide/tunnels), and our custom generate hook passes the tunnel's URL to a new Sandbox for each fight. Miles hook configs are immutable, so the hooks share the URL through module state.
 
 ```python
+_sf3_inference_url = None
+
+
 @asynccontextmanager
 async def _inference_endpoint(args):
     app = web.Application()
@@ -95,8 +98,9 @@ async def _inference_endpoint(args):
 
 def sf3_rollout(args, rollout_id, data_source, evaluation=False):
     async def collect():
+        global _sf3_inference_url
         async with _inference_endpoint(args) as endpoint:
-            args.sf3_inference_url = endpoint
+            _sf3_inference_url = endpoint
             output, aborted = await generate_rollout_async(
                 args, rollout_id, data_source.get_samples
             )
@@ -115,7 +119,7 @@ async def sf3_generate(args, sample, sampling_params):
     )
     result = await run_arcade_sandbox(
         config,
-        args.sf3_inference_url,
+        _sf3_inference_url,
         {"index": sample.index, "group_index": sample.group_index},
         sampling_params,
         INFERENCE_LATENCY_MS,

@@ -246,15 +246,15 @@ def _complete_iter_files(name: str) -> list[_DirEntry]:
 def _run_with_checkpoint_location() -> TrainingRun:
     run = TrainingRun(
         training_run_id="run-1",
-        framework=Framework.SLIME,
+        framework=Framework.MILES,
         config={},
-        app_name="slime",
+        app_name="miles",
         source_model=Qwen3_5_4B(),
     )
     set_checkpoint_location(
         run,
         checkpoint_dir="/checkpoints/run-1",
-        checkpoints_volume_name="slime-slime4brecipe-checkpoints",
+        checkpoints_volume_name="miles-miles4brecipe-checkpoints",
         checkpoints_mount_path="/checkpoints",
     )
     return run
@@ -316,7 +316,7 @@ def test_run_hides_checkpoints_without_tracker(monkeypatch, fake_volume) -> None
 def test_listing_without_checkpoint_location_is_empty(fake_volume) -> None:
     run = TrainingRun(
         training_run_id="run-1",
-        framework=Framework.SLIME,
+        framework=Framework.MILES,
         config={},
     )
 
@@ -328,7 +328,7 @@ def test_latest_checkpoint_sees_location_written_after_launch(
 ) -> None:
     live = TrainingRun(
         training_run_id="run-1",
-        framework=Framework.SLIME,
+        framework=Framework.MILES,
         config={},
     )
     _run_with_checkpoint_location().save()
@@ -349,61 +349,63 @@ def test_latest_checkpoint_sees_location_written_after_launch(
     assert checkpoint.name == "iter_0000001"
 
 
-def test_slime_protects_trained_megatron_reference_checkpoint(tmp_path) -> None:
-    from types import SimpleNamespace
-
-    from modal_dojo.frameworks.slime.launcher import (
-        _CONVERSION_CONFIG_FILE,
+def test_miles_nonbridge_ref_load_defaults_and_escape_hatch() -> None:
+    from modal_dojo.frameworks.miles.launcher import (
         _effective_ref_load,
-        _is_user_managed_reference,
-        _pin_trained_reference_step,
         _resolve_ref_load_defaults,
-        _validate_user_reference_checkpoint,
     )
-    from modal_dojo.train_recipes.slime_recipe import SlimeRecipe
+    from modal_dojo.common.models import Qwen3_0_6B
+    from modal_dojo.train_recipes.miles_recipe import Qwen3_0_6B_Recipe
 
-    # Empty extra_config["ref_load"] clears ref_load and is stripped when auto-defaulting
-    # so _emit_fields does not mask the generated ref_load with "".
-    cleared = SlimeRecipe(
+    recipe = Qwen3_0_6B_Recipe()
+    _resolve_ref_load_defaults(recipe, Qwen3_0_6B())
+    assert recipe.ref_load == "/checkpoints/torch_dist/Qwen--Qwen3-0.6B-v31"
+
+    explicit = Qwen3_0_6B_Recipe(extra_config={"ref_load": "/reference"})
+    _resolve_ref_load_defaults(explicit, Qwen3_0_6B())
+    assert explicit.ref_load == ""
+    assert _effective_ref_load(explicit) == "/reference"
+
+    cleared = Qwen3_0_6B_Recipe(
         ref_load="/checkpoints/default", extra_config={"ref_load": ""}
     )
-    assert _effective_ref_load(cleared) == ""
-    assert not _resolve_ref_load_defaults(
-        cleared, SimpleNamespace(model_name="Qwen/Qwen3-8B")
-    )
-    assert _effective_ref_load(cleared) == "/checkpoints/torch_dist/Qwen--Qwen3-8B-v31"
+    _resolve_ref_load_defaults(cleared, Qwen3_0_6B())
     assert cleared.extra_config is None
-    assert "--ref-load" in cleared.cli_args()
+    assert cleared.ref_load == "/checkpoints/torch_dist/Qwen--Qwen3-0.6B-v31"
 
-    # Selected older iteration pins ref_ckpt_step when unspecified.
+
+def test_miles_protects_trained_megatron_reference_checkpoint(tmp_path) -> None:
+    from modal_dojo.frameworks.miles.launcher import (
+        _CONVERSION_CONFIG_FILE,
+        _is_user_managed_reference,
+        _pin_trained_reference_step,
+        _validate_user_reference_checkpoint,
+    )
+    from modal_dojo.train_recipes.miles_recipe import MilesRecipe
+
     older = Checkpoint(
         checkpoint_type=CheckpointType.megatron,
         name="iter_0000010",
         path="/checkpoints/run/iter_0000010",
         timestamp=1.0,
     )
-    recipe = SlimeRecipe(ref_load="/checkpoints/run")
+    recipe = MilesRecipe(ref_load="/checkpoints/run")
     _pin_trained_reference_step(recipe, older)
     assert recipe.extra_config == {"ref_ckpt_step": 10}
 
-    # Explicit ref_ckpt_step is preserved (e.g. actor at iter 10, KL ref at iter 20).
-    explicit_ref = SlimeRecipe(
+    explicit_ref = MilesRecipe(
         ref_load="/checkpoints/run", extra_config={"ref_ckpt_step": 20}
     )
     _pin_trained_reference_step(explicit_ref, older)
     assert explicit_ref.extra_config == {"ref_ckpt_step": 20}
 
-    # extra_config["ref_load"] redirect must not inherit the actor's iteration.
-    redirected = SlimeRecipe(
+    redirected = MilesRecipe(
         ref_load="/checkpoints/run",
         extra_config={"ref_load": "/checkpoints/reference"},
     )
     _pin_trained_reference_step(redirected, older)
     assert redirected.extra_config == {"ref_load": "/checkpoints/reference"}
 
-    # Ownership & validation: existing explicit ref_load without conversion metadata
-    # is never treated as a Dojo-owned conversion cache (direct iter path, root with
-    # stale/incomplete newer tracker, or incomplete user dir failing closed).
     ref_dir = tmp_path / "trained_ref"
     iter10 = ref_dir / "iter_0000010"
     iter20 = ref_dir / "iter_0000020"
@@ -413,21 +415,17 @@ def test_slime_protects_trained_megatron_reference_checkpoint(tmp_path) -> None:
     (iter10 / ".metadata").write_bytes(b"ok")
     (iter10 / "__0_0.distcp").write_bytes(b"ok")
 
-    # Direct iteration directory (extra_config["ref_load"] == iter_0000010).
     assert _is_user_managed_reference(str(iter10), explicit_ref_load=True)
     assert _validate_user_reference_checkpoint(str(iter10)) == str(iter10)
 
-    # Root whose tracker points at incomplete iter 20 still validates explicit step 10.
     assert _is_user_managed_reference(str(ref_dir), explicit_ref_load=True)
     assert _validate_user_reference_checkpoint(str(ref_dir), ref_ckpt_step=10) == str(
         iter10
     )
 
-    # Incomplete user dir fails closed (never falls through to cache deletion).
     with pytest.raises(ValueError, match="incomplete"):
         _validate_user_reference_checkpoint(str(iter20))
 
-    # Dojo-managed caches (auto-defaulted or carrying .conversion_config.json) are owned by Dojo.
     assert not _is_user_managed_reference(str(ref_dir), explicit_ref_load=False)
     (ref_dir / _CONVERSION_CONFIG_FILE).write_text("{}")
     assert not _is_user_managed_reference(str(ref_dir), explicit_ref_load=True)

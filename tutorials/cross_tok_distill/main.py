@@ -22,7 +22,6 @@ import json
 import re
 import sys
 import time
-from argparse import Namespace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -30,6 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from env import (
     BfclMultiTurnConfig,
     BfclMultiTurnDataset,
+    _get_curriculum_tail,
+    _set_curriculum_tail,
     _tokenizer,
     build_env,
     build_prefix_messages,
@@ -47,11 +48,11 @@ from modal_dojo import (
     TrainConfig,
 )
 from modal_dojo.common.models.base import HFModelConfiguration, ToolCall
-from modal_dojo.train_recipes.slime_recipe import Qwen3_6_35B_Recipe
+from modal_dojo.train_recipes.miles_recipe import Qwen3_6_35B_Recipe
 
 if TYPE_CHECKING:
     import torch
-    from slime.utils.types import Sample
+    from miles.utils.types import Sample
 
 # ## Deploy the base models
 #
@@ -271,21 +272,21 @@ CURRICULUM_TAIL_MIN = 1
 
 
 def curriculum_rollout(
-    args: Namespace, rollout_id: int, data_source: Any, evaluation: bool = False
+    args: Any, rollout_id: int, data_source: Any, evaluation: bool = False
 ) -> Any:
-    from slime.rollout.sglang_rollout import generate_rollout
+    from miles.rollout.sglang_rollout import generate_rollout
 
     if evaluation:
         return generate_rollout(args, rollout_id, data_source, evaluation=True)
 
-    if not hasattr(args, "curriculum_tail") or rollout_id == 0:
-        args.curriculum_tail = CURRICULUM_TAIL_MIN
+    T = _get_curriculum_tail()
+    if T is None or rollout_id == 0:
+        T = CURRICULUM_TAIL_MIN
 
-    T = args.curriculum_tail
     result = generate_rollout(args, rollout_id, data_source, evaluation=False)
-    args.curriculum_tail = T + 1
+    _set_curriculum_tail(T + 1)
     print(
-        f"[curriculum] iter={rollout_id} tail={T} -> {args.curriculum_tail}",
+        f"[curriculum] iter={rollout_id} tail={T} -> {T + 1}",
         flush=True,
     )
     return result
@@ -477,7 +478,7 @@ def run_baseline_evals(
 
 # ## Creating a reward function
 #
-# Slime folds the reverse-KL loss from OPD into the GRPO advantage:
+# Miles folds the reverse-KL loss from OPD into the GRPO advantage:
 #
 # $$
 # A_t = A_t^{\mathrm{GRPO}} + \lambda
@@ -485,12 +486,14 @@ def run_baseline_evals(
 # $$
 #
 # where $\lambda$ is `--opd-kl-coef`, set to `0.3` here.
+# Miles validates custom `extra_config` keys against the consuming hook's
+# `add_arguments` declaration, so `teacher_rm_concurrency` is declared below.
 
 _teacher_rm_sem: asyncio.Semaphore | None = None
 
 
 async def cross_tokenizer_reward(
-    args: Namespace, sample: "Sample", **kwargs: object
+    args: Any, sample: "Sample", **kwargs: object
 ) -> dict[str, Any]:
     import random
 
@@ -558,6 +561,15 @@ async def cross_tokenizer_reward(
     return skip_opd
 
 
+def _cross_tokenizer_reward_add_arguments(parser):
+    parser.add_argument(
+        "--teacher-rm-concurrency", type=int, default=TEACHER_RM_CONCURRENCY
+    )
+
+
+cross_tokenizer_reward.add_arguments = _cross_tokenizer_reward_add_arguments
+
+
 # ## Cross-tokenizer alignment
 #
 # [SimCT](https://arxiv.org/abs/2605.07711) constructs minimally aligned units (MAUs)
@@ -571,8 +583,8 @@ async def cross_tokenizer_reward(
 #
 # The MAU log-probability is the joint probability in log space, or the sum of its
 # constituent token logprobs (or the log of the product of token probabilities).
-# To integrate with slime's per-token KL, we distribute the teacher's MAU logprob
-# sum equally across student tokens in the MAU, so that slime's per-token summation
+# To integrate with miles' per-token KL, we distribute the teacher's MAU logprob
+# sum equally across student tokens in the MAU, so that miles' per-token summation
 # reconstructs the correct MAU-level reverse KL.
 
 MAX_TURNS = 16
@@ -614,11 +626,11 @@ def align_cross_tokenizer(
 
 
 async def tool_step_generate(
-    args: Namespace, sample: "Sample", sampling_params: dict[str, Any]
+    args: Any, sample: "Sample", sampling_params: dict[str, Any]
 ) -> "Sample":
-    from slime.rollout.sglang_rollout import GenerateState
-    from slime.utils.http_utils import post
-    from slime.utils.types import Sample
+    from miles.rollout.sglang_rollout import GenerateState
+    from miles.utils.http_utils import post
+    from miles.utils.types import Sample
 
     state = GenerateState(args)
     url = f"http://{args.sglang_router_ip}:{args.sglang_router_port}/generate"
@@ -629,7 +641,8 @@ async def tool_step_generate(
     flattened_calls = label.get("flattened_calls", [])
     tool_schemas = label.get("tool_schemas", {})
 
-    T = int(getattr(args, "curriculum_tail", EVAL_TAIL_STEPS))
+    tail = _get_curriculum_tail()
+    T = tail if tail is not None else EVAL_TAIL_STEPS
     K = max(0, N - T)
     max_turns = min(int(getattr(args, "max_turns", MAX_TURNS)), max(T * 2, 4))
 
@@ -820,6 +833,13 @@ async def tool_step_generate(
     return sample
 
 
+def _tool_step_generate_add_arguments(parser):
+    parser.add_argument("--max-turns", type=int, default=MAX_TURNS)
+
+
+tool_step_generate.add_arguments = _tool_step_generate_add_arguments
+
+
 # ## Cross-tokenizer post-process
 #
 # Upon successful completion of a response from the student trainer node, we take the raw prompt prefix
@@ -835,7 +855,7 @@ async def tool_step_generate(
 
 
 def cross_tokenizer_post_process(
-    args: Namespace, samples: list["Sample"], **kwargs: object
+    args: Any, samples: list["Sample"], **kwargs: object
 ) -> tuple[list[float], list[float]]:
     import torch
 
@@ -879,7 +899,11 @@ def cross_tokenizer_post_process(
             meta["task_reward"] = r
             sample.metadata = meta
 
-    cur_tail = getattr(args, "curriculum_tail", None)
+    cur_tail = (
+        (getattr(samples[0], "metadata", {}) or {}).get("curriculum_tail")
+        if samples
+        else None
+    )
     if rewards:
         n = len(samples)
         n_pass = sum(
@@ -1076,7 +1100,7 @@ if __name__ == "__main__":
 # 1. Augment the training dataset with more long-context tasks from BFCL's Long-Context Multi-Turn category.
 # 2. Experiment with different student and teacher model configurations.
 # 3. Add in privledged information to the teacher model for an even stronger distillation signal.
-# 4. Extend Slime's OPD loss to include top-k logprobs from the teacher model.
+# 4. Extend Miles' OPD loss to include top-k logprobs from the teacher model.
 # 5. Try a different cross-tokenizer alignment strategy than averaging logprobs for reverse-KL
 # such as [f-divergence](https://neurips.cc/virtual/2025/loc/san-diego/poster/119176).
 # 6. Increase the `--opd-kl-coef` value from 0.3 to see if a stronger reverse-KL signal improves training.

@@ -130,7 +130,6 @@ Repo: https://github.com/modal-labs/modal-dojo
 - [Qwen3_5_0_8B_Recipe](https://dojo.modal.dev/reference/qwen3_5_0_8b_recipe)
 - [Qwen3_5_2B_Recipe](https://dojo.modal.dev/reference/qwen3_5_2b_recipe)
 - [Qwen3_5_4B_Miles_Recipe](https://dojo.modal.dev/reference/qwen3_5_4b_miles_recipe)
-- [Qwen3_5_4B_Recipe](https://dojo.modal.dev/reference/qwen3_5_4b_recipe)
 - [Qwen3_5_9B_Recipe](https://dojo.modal.dev/reference/qwen3_5_9b_recipe)
 - [Qwen3_6_27B_Recipe](https://dojo.modal.dev/reference/qwen3_6_27b_recipe)
 - [Qwen3_6_35B_Recipe](https://dojo.modal.dev/reference/qwen3_6_35b_recipe)
@@ -142,7 +141,6 @@ Repo: https://github.com/modal-labs/modal-dojo
 - [Qwen3_VL_8B_Recipe](https://dojo.modal.dev/reference/qwen3_vl_8b_recipe)
 - [Qwen4_35B_Miles_LoRA_256k_Recipe](https://dojo.modal.dev/reference/qwen4_35b_miles_lora_256k_recipe)
 - [Qwen4_35B_Miles_LoRA_Recipe](https://dojo.modal.dev/reference/qwen4_35b_miles_lora_recipe)
-- [SlimeRecipe](https://dojo.modal.dev/reference/slimerecipe)
 
 ### Training
 

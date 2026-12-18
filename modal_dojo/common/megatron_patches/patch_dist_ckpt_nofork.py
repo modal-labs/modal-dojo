@@ -1,6 +1,6 @@
 """Stop Megatron's torch_dist writer from ``os.fork()``ing out of a Ray actor.
 
-Slime and the Inkling Miles image pin a pre-#3633 Megatron whose
+The Inkling Miles image pins a pre-#3633 Megatron whose
 ``write_preloaded_data_multiproc``
 does ``mp.get_context("fork"); ctx.Process(...); p.start()``. From a
 multithreaded CUDA/Ray actor that ``os.fork()`` raises

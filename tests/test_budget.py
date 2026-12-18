@@ -1,12 +1,10 @@
 import json
-import sys
-import types
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from modal_dojo import Budget, Qwen3_5_4B_Recipe
+from modal_dojo import Budget, Qwen3_5_4B_Miles_Recipe
 from modal_dojo.common import budget as budget_mod
 from modal_dojo.common.budget_stop_patch import MARKER, patch_source
 from modal_dojo.common.errors import DojoConfigError
@@ -78,16 +76,16 @@ def test_budget_final_only_acts_with_a_budget(monkeypatch):
 
 
 def test_recipe_budget_must_agree_with_num_rollout():
-    Qwen3_5_4B_Recipe(num_rollout=3, budget=Budget(max_rollouts=3))
-    Qwen3_5_4B_Recipe(num_rollout=50, budget=Budget(max_hours=1))
+    Qwen3_5_4B_Miles_Recipe(num_rollout=3, budget=Budget(max_rollouts=3))
+    Qwen3_5_4B_Miles_Recipe(num_rollout=50, budget=Budget(max_hours=1))
     with pytest.raises(DojoConfigError, match="disagrees"):
-        Qwen3_5_4B_Recipe(num_rollout=5, budget=Budget(max_rollouts=3))
+        Qwen3_5_4B_Miles_Recipe(num_rollout=5, budget=Budget(max_rollouts=3))
 
 
 def test_budget_is_not_a_framework_flag():
     from modal_dojo.train_recipes.miles_recipe.recipe import MilesRecipe
 
-    assert "budget" in Qwen3_5_4B_Recipe._SKIP_FIELDS
+    assert "budget" in Qwen3_5_4B_Miles_Recipe._SKIP_FIELDS
     assert "budget" in MilesRecipe._SKIP_FIELDS
 
 
@@ -96,7 +94,7 @@ def test_budget_is_not_a_framework_flag():
 
 @pytest.mark.parametrize(
     "name",
-    ["slime_train", "slime_train_async", "miles_train", "miles_train_async"],
+    ["miles_train", "miles_train_async"],
 )
 def test_patch_applies_to_each_framework_loop(name):
     src = (TESTDATA / f"{name}.py.input").read_text()
@@ -113,96 +111,38 @@ def test_patch_rejects_an_unrecognized_loop():
         patch_source("import os\n\ndef train(args):\n    pass\n")
 
 
-def _run_patched_slime(monkeypatch, *, num_rollout, budget_env):
-    """Run the patched real slime train() with Ray and slime faked out."""
-    events = []
-
-    class Actor:
-        def update_weights(self):
-            pass
-
-        def async_train(self, rollout_id, data):
-            events.append(("train", rollout_id))
-
-        def save_model(self, rollout_id, force_sync=False):
-            events.append(("save", rollout_id, force_sync))
-
-        def clear_memory(self):
-            pass
-
-    class Method:
-        def __init__(self, name):
-            self.name = name
-
-        def remote(self, *args):
-            events.append((self.name, *args))
-
-    class RolloutManager:
-        generate = Method("generate")
-        dispose = Method("dispose")
-        eval = Method("eval")
-        onload_weights = onload_kv = offload = save = Method("noop")
-
-    def should_run_periodic_action(rollout_id, interval, per_epoch=None, total=None):
-        if interval is None:
-            return False
-        return (rollout_id + 1) % interval == 0 or rollout_id == total - 1
-
-    fakes = {
-        "ray": SimpleNamespace(get=lambda x: x),
-        "slime": types.ModuleType("slime"),
-        "slime.ray": types.ModuleType("slime.ray"),
-        "slime.ray.placement_group": SimpleNamespace(
-            create_placement_groups=lambda args: {"rollout": None},
-            create_rollout_manager=lambda args, pg: (RolloutManager(), 1000),
-            create_training_models=lambda args, pgs, rm: (Actor(), None),
-        ),
-        "slime.utils": types.ModuleType("slime.utils"),
-        "slime.utils.arguments": SimpleNamespace(parse_args=None),
-        "slime.utils.logging_utils": SimpleNamespace(
-            configure_logger=lambda: None,
-            finish_tracking=lambda args: None,
-            init_tracking=lambda args: None,
-        ),
-        "slime.utils.misc": SimpleNamespace(
-            should_run_periodic_action=should_run_periodic_action
-        ),
-    }
-    for name, module in fakes.items():
-        monkeypatch.setitem(sys.modules, name, module)
+def _run_patched_loop(*, num_rollout, budget_env, monkeypatch):
+    """Run the patched loop shape with the training framework stripped out."""
     if budget_env is None:
         monkeypatch.delenv(budget_mod.BUDGET_ENV, raising=False)
     else:
         monkeypatch.setenv(budget_mod.BUDGET_ENV, budget_env)
 
-    src = patch_source((TESTDATA / "slime_train.py.input").read_text())
-    namespace = {"__name__": "slime_train"}
+    src = patch_source(
+        "import os\n\ndef train(args):\n    events = []\n\n    def save(rollout_id, force_sync=False):\n        force_sync = force_sync or rollout_id == args.num_rollout - 1\n        events.append(('save', rollout_id, force_sync))\n\n    for rollout_id in range(args.start_rollout_id, args.num_rollout):\n        events.append(('train', rollout_id))\n        if should_run_periodic_action(rollout_id, args.save_interval, None, args.num_rollout):\n            save(rollout_id)\n    events.append(('dispose',))\n    return events\n"
+    )
+    namespace = {
+        "__name__": "patched_loop",
+        "should_run_periodic_action": lambda *args: False,
+    }
     exec(compile(src, "train.py", "exec"), namespace)
     args = SimpleNamespace(
-        release_train=False,
-        offload_rollout=False,
-        offload_train=False,
-        check_weight_update_equal=False,
         num_rollout=num_rollout,
         start_rollout_id=0,
-        eval_interval=None,
-        skip_eval_before_train=True,
-        use_critic=False,
-        num_critic_only_steps=0,
         save_interval=None,
-        rollout_global_dataset=False,
     )
-    namespace["train"](args)
-    return events
+    return namespace["train"](args)
 
 
-def test_patched_slime_loop_saves_and_stops_when_budget_runs_out(monkeypatch):
+def test_patched_loop_saves_and_stops_when_budget_runs_out(monkeypatch):
     clock = iter([0.0, 0.0, 30.0])  # rollouts 0, 1 in budget; 2 runs it out
     monkeypatch.setattr(budget_mod.time, "time", lambda: next(clock))
     env = Budget(max_hours=0.005).driver_env(started_at=0.0, gpus=1, gpu_hour_usd=None)
 
-    events = _run_patched_slime(
-        monkeypatch, num_rollout=1_000_000, budget_env=env[budget_mod.BUDGET_ENV]
+    events = _run_patched_loop(
+        num_rollout=1_000_000,
+        budget_env=env[budget_mod.BUDGET_ENV],
+        monkeypatch=monkeypatch,
     )
 
     trained = [e[1] for e in events if e[0] == "train"]
@@ -211,16 +151,18 @@ def test_patched_slime_loop_saves_and_stops_when_budget_runs_out(monkeypatch):
     assert events[-1][0] == "dispose"
 
 
-def test_patched_slime_loop_saves_on_its_last_budgeted_rollout(monkeypatch):
+def test_patched_loop_saves_on_its_last_budgeted_rollout(monkeypatch):
     env = Budget(max_rollouts=3).driver_env(started_at=0.0, gpus=1, gpu_hour_usd=None)
-    events = _run_patched_slime(
-        monkeypatch, num_rollout=3, budget_env=env[budget_mod.BUDGET_ENV]
+    events = _run_patched_loop(
+        num_rollout=3,
+        budget_env=env[budget_mod.BUDGET_ENV],
+        monkeypatch=monkeypatch,
     )
     assert [e[1] for e in events if e[0] == "train"] == [0, 1, 2]
     assert [e for e in events if e[0] == "save"] == [("save", 2, True)]
 
 
-def test_patched_slime_loop_is_unchanged_without_a_budget(monkeypatch):
-    events = _run_patched_slime(monkeypatch, num_rollout=3, budget_env=None)
+def test_patched_loop_is_unchanged_without_a_budget(monkeypatch):
+    events = _run_patched_loop(num_rollout=3, budget_env=None, monkeypatch=monkeypatch)
     assert [e[1] for e in events if e[0] == "train"] == [0, 1, 2]
     assert [e for e in events if e[0] == "save"] == []  # no save_interval

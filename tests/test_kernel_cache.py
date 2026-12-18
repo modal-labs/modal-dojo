@@ -1,5 +1,5 @@
 from modal_dojo.common import launcher_helpers as shared
-from modal_dojo.train_recipes.slime_recipe.recipe import SlimeRecipe
+from modal_dojo.train_recipes.miles_recipe.recipe import MilesRecipe
 
 
 def test_kernel_cache_mounts_the_triton_cache_volume(monkeypatch):
@@ -13,10 +13,10 @@ def test_kernel_cache_mounts_the_triton_cache_volume(monkeypatch):
 
 
 def test_kernel_cache_keeps_triton_on_the_volume():
-    assert shared.training_environment(SlimeRecipe()) == SlimeRecipe().environment
-    recipe = SlimeRecipe(kernel_cache=True)
+    assert shared.training_environment(MilesRecipe()) == MilesRecipe().environment
+    recipe = MilesRecipe(kernel_cache=True)
     assert shared.training_environment(recipe) == {
-        **SlimeRecipe().environment,
+        **MilesRecipe().environment,
         "TRITON_CACHE_DIR": "/root/.triton/cache",
         "TRITON_CACHE_AUTOTUNING": "1",
     }
@@ -24,7 +24,7 @@ def test_kernel_cache_keeps_triton_on_the_volume():
 
 
 def test_recipe_environment_wins():
-    recipe = SlimeRecipe(
+    recipe = MilesRecipe(
         kernel_cache=True, environment={"TRITON_CACHE_AUTOTUNING": "0"}
     )
     assert shared.training_environment(recipe) == {

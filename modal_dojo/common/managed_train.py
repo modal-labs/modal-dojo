@@ -15,17 +15,11 @@ if TYPE_CHECKING:
     from modal_dojo.common.models import ModelConfig
     from modal_dojo.common.train import TrainingRun
     from modal_dojo.train_recipes.miles_recipe.recipe import MilesRecipe
-    from modal_dojo.train_recipes.slime_recipe.recipe import SlimeRecipe
 
 
-def _preset_recipe(model: ModelConfig) -> SlimeRecipe | MilesRecipe:
+def _preset_recipe(model: ModelConfig) -> MilesRecipe:
     from modal_dojo.train_recipes.miles_recipe.recipe import MilesRecipe
-    from modal_dojo.train_recipes.slime_recipe.recipe import SlimeRecipe
 
-    try:
-        return SlimeRecipe.get_base_recipe(model)
-    except DojoConfigError:
-        pass
     recipe = MilesRecipe.get_base_recipe(model)
     if recipe is None:
         raise DojoConfigError(
@@ -35,7 +29,7 @@ def _preset_recipe(model: ModelConfig) -> SlimeRecipe | MilesRecipe:
     return recipe
 
 
-def _context_fields(preset: SlimeRecipe | MilesRecipe, context: int) -> dict[str, Any]:
+def _context_fields(preset: MilesRecipe, context: int) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "rollout_max_response_len": context - 1,
         "eval_max_response_len": context - 1,
@@ -68,7 +62,7 @@ class ManagedTrainConfig:
     ```
 
     Attributes:
-        model: The model to train; it needs a slime or Miles preset.
+        model: The model to train; it needs a Miles preset.
         environment: The dataset, reward, and optional rollout.
         budget: When to stop.
         recipe_overrides: Recipe fields applied on top of the preset.
@@ -97,7 +91,7 @@ class ManagedTrainConfig:
             recipe=self._build_recipe(),
         )
 
-    def _build_recipe(self) -> SlimeRecipe | MilesRecipe:
+    def _build_recipe(self) -> MilesRecipe:
         preset = _preset_recipe(self.model)
         env = self.environment
         overrides = self.recipe_overrides
@@ -130,7 +124,7 @@ class ManagedTrainConfig:
         return dataclasses.replace(preset, **{**derived, **overrides})
 
     @property
-    def recipe(self) -> SlimeRecipe | MilesRecipe:
+    def recipe(self) -> MilesRecipe:
         return self.train_config.recipe
 
     def train(self, *, show_output: bool = True) -> TrainingRun:

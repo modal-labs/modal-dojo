@@ -41,7 +41,7 @@ def locks(monkeypatch):
     return fake
 
 
-VOL, PATH = "slime-qwen-checkpoints", "/checkpoints/model_torch_dist"
+VOL, PATH = "qwen-checkpoints", "/checkpoints/model_torch_dist"
 
 
 def test_first_claim_wins_and_others_see_the_holder(locks):

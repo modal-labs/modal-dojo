@@ -1,9 +1,10 @@
 from dataclasses import field
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
 
+from modal_dojo._api_reference import exclude_from_api_reference
 from modal_dojo.common.models import ModelConfig, Qwen3_5_4B
 from modal_dojo.train_recipes.miles_recipe.recipe import MilesRecipe
 
@@ -13,9 +14,8 @@ class Qwen3_5_4B_Miles_Recipe(MilesRecipe):
     """Qwen3.5-4B recipe."""
 
     model_config_class: ClassVar[type[ModelConfig]] = Qwen3_5_4B
-    sft_supported: ClassVar[bool] = False
-
     miles_model_name: str = "qwen3.5-4B"
+    loss_mask_type: Literal["qwen", "qwen3", "qwen3_5", "distill_qwen"] = "qwen3_5"
     optimizer_cpu_offload: bool = True
     overlap_cpu_optimizer_d2h_h2d: bool = True
     use_precision_aware_optimizer: bool = True
@@ -28,7 +28,7 @@ class Qwen3_5_4B_Miles_Recipe(MilesRecipe):
         }
     )
     ref_load: str = "/checkpoints/Qwen3.5-4B_torch_dist"
-    megatron_to_hf_mode: str = ""
+    megatron_to_hf_mode: str = "raw"
 
     balance_data: bool = True
 
@@ -41,3 +41,8 @@ class Qwen3_5_4B_Miles_Recipe(MilesRecipe):
     sglang_mem_fraction_static: float = 0.7
 
     attention_backend: str | None = "flash"
+
+
+# Backwards-compatible name from before the framework suffix was needed.
+Qwen3_5_4B_Recipe = Qwen3_5_4B_Miles_Recipe
+exclude_from_api_reference("Qwen3_5_4B_Recipe")

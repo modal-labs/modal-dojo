@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Literal
+from typing import Any
 
 from modal_dojo.common.errors import DojoConfigError
-
-Framework = Literal["slime", "miles"]
 
 
 def _effective(config: Any, field_name: str, default: Any = None) -> Any:
@@ -18,11 +16,8 @@ def _effective(config: Any, field_name: str, default: Any = None) -> Any:
     return getattr(config, field_name, default)
 
 
-def _torch_memory_saver_offloads(
-    config: Any, framework: Framework
-) -> tuple[bool, bool]:
-    # miles applies extra_config before resolving offload; slime applies it after.
-    get = _effective if framework == "miles" else getattr
+def _torch_memory_saver_offloads(config: Any) -> tuple[bool, bool]:
+    get = _effective
     sft = getattr(config, "loss_type", None) == "sft_loss"
     offload_train = get(config, "offload_train", None)
     offload_rollout = get(config, "offload_rollout", None)
@@ -36,25 +31,18 @@ def _torch_memory_saver_offloads(
     if debug_rollout_only:
         offload_train = offload_rollout = False
     elif not sft and get(config, "colocate", False):
-        if framework == "slime" and get(config, "release_train", None):
-            offload_train, offload_rollout = False, True
         if offload_train is None:
             offload_train = True
         if offload_rollout is None:
             offload_rollout = True
     if not sft and get(config, "advantage_estimator", None) == "ppo":
-        if framework == "slime":
+        if not debug_rollout_only and offload_train is None:
             offload_train = True
-        elif not debug_rollout_only and offload_train is None:
-            offload_train = True
-    if framework == "slime":
-        offload_train = _effective(config, "offload_train", offload_train)
-        offload_rollout = _effective(config, "offload_rollout", offload_rollout)
     return bool(offload_train), bool(offload_rollout)
 
 
-def validate_expandable_segments_env(config: Any, framework: Framework) -> None:
-    offload_train, offload_rollout = _torch_memory_saver_offloads(config, framework)
+def validate_expandable_segments_env(config: Any) -> None:
+    offload_train, offload_rollout = _torch_memory_saver_offloads(config)
     train_env = _env_dict(_effective(config, "train_env_vars")) or {}
     image_env = _env_dict(getattr(config, "image_env", None)) or {}
     environment = _env_dict(getattr(config, "environment", None)) or {}
@@ -84,7 +72,7 @@ def validate_expandable_segments_env(config: Any, framework: Framework) -> None:
         )
 
 
-def validate_loss_and_sampling_args(config: Any, framework: Framework) -> None:
+def validate_loss_and_sampling_args(config: Any) -> None:
     if getattr(config, "loss_type", None) == "sft_loss":
         return
     kl_coef = _effective(config, "kl_coef") or 0
@@ -92,31 +80,16 @@ def validate_loss_and_sampling_args(config: Any, framework: Framework) -> None:
         raise DojoConfigError(
             "kl_coef and kl_loss_coef are both nonzero; only one can be set."
         )
-    if (
-        framework == "miles"
-        and kl_coef
-        and _effective(config, "advantage_estimator") == "ppo"
-    ):
+    if kl_coef and _effective(config, "advantage_estimator") == "ppo":
         raise DojoConfigError(
             "advantage_estimator='ppo' does not support kl_coef; set kl_coef=0 "
             "and use use_kl_loss with kl_loss_coef instead."
         )
     over_sampling = _effective(config, "over_sampling_batch_size")
-    rollout_batch_size = _effective(config, "rollout_batch_size")
     if over_sampling is not None and (
         type(over_sampling) is not int or over_sampling < 1
     ):
         raise DojoConfigError("over_sampling_batch_size must be a positive integer")
-    if (
-        framework != "miles"
-        and type(over_sampling) is int
-        and type(rollout_batch_size) is int
-        and over_sampling < rollout_batch_size
-    ):
-        raise DojoConfigError(
-            f"over_sampling_batch_size={over_sampling} must be at least "
-            f"rollout_batch_size={rollout_batch_size}."
-        )
 
 
 def _env_dict(env: Any) -> dict | None:

@@ -16,7 +16,7 @@ from modal_dojo.common.deployment import CustomDeployment
 from modal_dojo.common.errors import DojoConfigError
 from modal_dojo.common.framework import Framework
 from modal_dojo.common.run import TrainingRun
-from modal_dojo.train_recipes.slime_recipe.recipe import SlimeRecipe
+from modal_dojo.train_recipes.miles_recipe.recipe import MilesRecipe
 from modal_dojo.utils.metadata import MetadataStore, vol_get, vol_put
 
 
@@ -86,7 +86,7 @@ def _train_config(**settings) -> SimpleNamespace:
         recipe[name] = settings.pop(name)
     return SimpleNamespace(
         model="base",
-        recipe=SlimeRecipe(**recipe),
+        recipe=MilesRecipe(**recipe),
         eval=ModalEval(**{**eval_settings, **settings}),
     )
 
@@ -408,7 +408,7 @@ def test_evaluations_save_what_they_read_for_the_dashboard(fake_volume, monkeypa
     TrainingRun(
         training_run_id="run",
         modal_app_id="ap-run",
-        framework=Framework.SLIME,
+        framework=Framework.MILES,
         config={},
         metadata={
             checkpoint_evals.METADATA_KEY: [

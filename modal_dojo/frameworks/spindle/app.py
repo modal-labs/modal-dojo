@@ -1,4 +1,4 @@
-"""Launch a TinkerProgram's driver in a detached Modal app, like Slime and Miles."""
+"""Launch a TinkerProgram's driver in a detached Modal app, like Miles."""
 
 from __future__ import annotations
 
@@ -176,7 +176,7 @@ def build_spindle_app(
 
         from .launcher import run_program
 
-        # Dojo's shared reporting reads these, as in Slime and Miles containers.
+        # Dojo's shared reporting reads these, as in Miles containers.
         os.environ["MODAL_DOJO_FRAMEWORK_STATUS_URL"] = framework_status_url
         os.environ["MODAL_DOJO_FRAMEWORK_STATUS_TOKEN"] = framework_status_token
         run = await TrainingRun.from_id(training_run_id, is_async=True)

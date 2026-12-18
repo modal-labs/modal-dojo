@@ -136,7 +136,7 @@ def test_get_run_route_adds_each_eval_run_s_saved_results(
     TrainingRun(
         training_run_id="run-evals",
         modal_app_id="ap-evals",
-        framework=Framework.SLIME,
+        framework=Framework.MILES,
         config={},
         metadata={
             METADATA_KEY: [
@@ -453,7 +453,7 @@ def _save_timing_run(run_id: str = "timing-run") -> None:
     TrainingRun(
         training_run_id=run_id,
         modal_app_id="ap-timing",
-        framework=Framework.SLIME,
+        framework=Framework.MILES,
         config={},
     ).save()
     metadata.vol_put(

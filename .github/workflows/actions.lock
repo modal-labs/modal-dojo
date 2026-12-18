@@ -60,10 +60,6 @@ workflows:
         - 'actions/setup-python@v5.6.0'
         - 'actions/upload-artifact@v4.6.2'
         - 'astral-sh/setup-uv@v5.4.2'
-    '.github/workflows/validate-slime-patch-snapshots.yml':
-        - 'actions/checkout@v4.4.0'
-        - 'actions/setup-python@v5.6.0'
-        - 'astral-sh/setup-uv@v5.4.2'
     '.github/workflows/verify-actions-lock.yml':
         - 'actions/checkout@v4.4.0'
 dependencies:
