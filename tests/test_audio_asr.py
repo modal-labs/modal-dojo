@@ -3,7 +3,9 @@ payload must never leak into the text, or the actor OOMs) and Sample audio
 extraction (fail loudly when absent).
 """
 
+import asyncio
 import base64
+import sys
 import types
 
 import pytest
@@ -14,7 +16,10 @@ from modal_dojo.common.models.qwen3_asr_1_7b import (
     _prompt_user_text,
     render_prompt,
 )
-from modal_dojo.frameworks.miles.audio_transcription_rollout import _audio_ref
+from modal_dojo.frameworks.miles.audio_transcription_rollout import (
+    _audio_ref,
+    _engine_bases,
+)
 
 _PLACEHOLDER = Qwen3_ASR_1_7B.audio_placeholder
 _DATA_URI = "data:audio/wav;base64," + base64.b64encode(b"RIFFxxxx").decode()
@@ -79,6 +84,21 @@ def test_audio_ref_raises_when_no_audio():
     text_only = [{"role": "user", "content": [{"type": "text", "text": "no audio"}]}]
     with pytest.raises(RuntimeError, match="no audio"):
         _audio_ref(types.SimpleNamespace(prompt=text_only))
+
+
+def test_engine_bases_uses_router_registered_workers(monkeypatch):
+    module_name = "miles.rollout.inference_rollout.inference_rollout_train"
+    module = types.ModuleType(module_name)
+
+    async def get_worker_urls(args):
+        return ["http://10.0.0.2:8123/", "http://10.0.0.2:8123", "http://10.0.0.3:8124"]
+
+    module.get_worker_urls = get_worker_urls
+    monkeypatch.setitem(sys.modules, module_name, module)
+    assert asyncio.run(_engine_bases(types.SimpleNamespace())) == [
+        "http://10.0.0.2:8123",
+        "http://10.0.0.3:8124",
+    ]
 
 
 # ── AudioEvalRowResult ───────────────────────────────────────────────────────

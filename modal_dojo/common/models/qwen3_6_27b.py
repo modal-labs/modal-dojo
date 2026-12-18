@@ -28,7 +28,6 @@ class Qwen3_6_27B(HFModelConfiguration):
         megatron_spec=["miles_plugins.models.qwen3_5", "get_qwen3_5_spec"],
         megatron_model_type="qwen3.5-27B",
         apply_layernorm_1p=True,
-        use_gated_attention=True,
         attention_output_gate=True,
         use_rotary_position_embeddings=True,
         rotary_base=10000000,

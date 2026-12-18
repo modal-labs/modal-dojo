@@ -353,6 +353,7 @@ def run_base_training(
         model_config,
         step_count,
         loss_type=config.loss_type,
+        recipe_name=config.recipe_name,
     )
     train_recipe.num_rollout = step_count
     if eval_interval is not None and config.loss_type != "sft_loss":

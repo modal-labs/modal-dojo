@@ -1,5 +1,5 @@
 # ---
-# order: 3
+# order: 4
 # deps: bfcl-eval, jsonschema
 # ---
 #
@@ -22,7 +22,6 @@ import json
 import re
 import sys
 import time
-from argparse import Namespace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -30,6 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from env import (
     BfclMultiTurnConfig,
     BfclMultiTurnDataset,
+    _get_curriculum_tail,
+    _set_curriculum_tail,
     _tokenizer,
     build_env,
     build_prefix_messages,
@@ -271,21 +272,21 @@ CURRICULUM_TAIL_MIN = 1
 
 
 def curriculum_rollout(
-    args: Namespace, rollout_id: int, data_source: Any, evaluation: bool = False
+    args: Any, rollout_id: int, data_source: Any, evaluation: bool = False
 ) -> Any:
     from miles.rollout.sglang_rollout import generate_rollout
 
     if evaluation:
         return generate_rollout(args, rollout_id, data_source, evaluation=True)
 
-    if not hasattr(args, "curriculum_tail") or rollout_id == 0:
-        args.curriculum_tail = CURRICULUM_TAIL_MIN
+    T = _get_curriculum_tail()
+    if T is None or rollout_id == 0:
+        T = CURRICULUM_TAIL_MIN
 
-    T = args.curriculum_tail
     result = generate_rollout(args, rollout_id, data_source, evaluation=False)
-    args.curriculum_tail = T + 1
+    _set_curriculum_tail(T + 1)
     print(
-        f"[curriculum] iter={rollout_id} tail={T} -> {args.curriculum_tail}",
+        f"[curriculum] iter={rollout_id} tail={T} -> {T + 1}",
         flush=True,
     )
     return result
@@ -485,12 +486,14 @@ def run_baseline_evals(
 # $$
 #
 # where $\lambda$ is `--opd-kl-coef`, set to `0.3` here.
+# Miles validates custom `extra_config` keys against the consuming hook's
+# `add_arguments` declaration, so `teacher_rm_concurrency` is declared below.
 
 _teacher_rm_sem: asyncio.Semaphore | None = None
 
 
 async def cross_tokenizer_reward(
-    args: Namespace, sample: "Sample", **kwargs: object
+    args: Any, sample: "Sample", **kwargs: object
 ) -> dict[str, Any]:
     import random
 
@@ -558,6 +561,15 @@ async def cross_tokenizer_reward(
     return skip_opd
 
 
+def _cross_tokenizer_reward_add_arguments(parser):
+    parser.add_argument(
+        "--teacher-rm-concurrency", type=int, default=TEACHER_RM_CONCURRENCY
+    )
+
+
+cross_tokenizer_reward.add_arguments = _cross_tokenizer_reward_add_arguments
+
+
 # ## Cross-tokenizer alignment
 #
 # [SimCT](https://arxiv.org/abs/2605.07711) constructs minimally aligned units (MAUs)
@@ -614,7 +626,7 @@ def align_cross_tokenizer(
 
 
 async def tool_step_generate(
-    args: Namespace, sample: "Sample", sampling_params: dict[str, Any]
+    args: Any, sample: "Sample", sampling_params: dict[str, Any]
 ) -> "Sample":
     from miles.rollout.sglang_rollout import GenerateState
     from miles.utils.http_utils import post
@@ -629,7 +641,8 @@ async def tool_step_generate(
     flattened_calls = label.get("flattened_calls", [])
     tool_schemas = label.get("tool_schemas", {})
 
-    T = int(getattr(args, "curriculum_tail", EVAL_TAIL_STEPS))
+    tail = _get_curriculum_tail()
+    T = tail if tail is not None else EVAL_TAIL_STEPS
     K = max(0, N - T)
     max_turns = min(int(getattr(args, "max_turns", MAX_TURNS)), max(T * 2, 4))
 
@@ -820,6 +833,13 @@ async def tool_step_generate(
     return sample
 
 
+def _tool_step_generate_add_arguments(parser):
+    parser.add_argument("--max-turns", type=int, default=MAX_TURNS)
+
+
+tool_step_generate.add_arguments = _tool_step_generate_add_arguments
+
+
 # ## Cross-tokenizer post-process
 #
 # Upon successful completion of a response from the student trainer node, we take the raw prompt prefix
@@ -835,7 +855,7 @@ async def tool_step_generate(
 
 
 def cross_tokenizer_post_process(
-    args: Namespace, samples: list["Sample"], **kwargs: object
+    args: Any, samples: list["Sample"], **kwargs: object
 ) -> tuple[list[float], list[float]]:
     import torch
 
@@ -879,7 +899,11 @@ def cross_tokenizer_post_process(
             meta["task_reward"] = r
             sample.metadata = meta
 
-    cur_tail = getattr(args, "curriculum_tail", None)
+    cur_tail = (
+        (getattr(samples[0], "metadata", {}) or {}).get("curriculum_tail")
+        if samples
+        else None
+    )
     if rewards:
         n = len(samples)
         n_pass = sum(

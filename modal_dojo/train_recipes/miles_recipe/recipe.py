@@ -55,10 +55,12 @@ _SGLANG_1_FLAG_RENAMES = {
 }
 
 _MILES_SKIP = {
+    "kernel_cache",
     "environment",
     "async_mode",
     "miles_model_script",
     "miles_model_name",
+    "data_volume_name",
     "source_hf_checkpoint",
     "megatron_conversion_hf_checkpoint",
     "docker_image",
@@ -261,6 +263,8 @@ class MilesRecipe(BaseTrainRecipe):
             Tool-call output parser.
         sglang_reasoning_parser:
             Parser for reasoning/thinking output.
+        sglang_cuda_graph_backend_prefill:
+            SGLang CUDA-graph backend used during prefill.
 
         advantage_estimator:
             Advantage estimator.
@@ -284,10 +288,9 @@ class MilesRecipe(BaseTrainRecipe):
             ``"policy_loss"`` for RL or ``"sft_loss"`` for supervised
             fine-tuning, which overrides conflicting RL settings.
         loss_mask_type:
-            Chat-template loss mask for SFT. Miles choices are ``qwen``,
-            ``qwen3``, and ``distill_qwen`` (upstream default ``qwen``).
-            Emitted only under ``sft_loss`` when not the default. Miles has
-            no ``qwen3_5`` mask; presets that need it raise under SFT.
+            Chat-template loss mask for SFT. Choices are ``qwen``, ``qwen3``,
+            ``qwen3_5``, and ``distill_qwen`` (upstream default ``qwen``).
+            Emitted only under ``sft_loss`` when not the default.
         num_epoch:
             Passes over the dataset. Replaces ``num_rollout`` when set.
         use_tis:
@@ -306,6 +309,8 @@ class MilesRecipe(BaseTrainRecipe):
 
         global_batch_size:
             Training samples per optim step.
+        num_steps_per_rollout:
+            Optimizer steps per rollout. ``None`` omits the flag.
         lr:
             Learning rate.
         lr_decay_style:
@@ -426,7 +431,8 @@ class MilesRecipe(BaseTrainRecipe):
         no_load_optim:
             Skip loading optimizer state when resuming from ``load``.
         megatron_to_hf_mode:
-            Export mode for saved Megatron checkpoints; empty disables the export.
+            Checkpoint conversion mode: ``raw`` pre-converts HF weights and exports
+            torch-dist checkpoints offline; ``bridge`` uses Megatron Bridge.
         source_hf_checkpoint:
             Source checkpoint when it differs from the model's own.
         megatron_conversion_hf_checkpoint:
@@ -473,6 +479,8 @@ class MilesRecipe(BaseTrainRecipe):
             model-architecture flags.
         miles_model_name:
             Name accepted by Miles' ``model_args_utils.py``.
+        data_volume_name:
+            Existing Modal Volume mounted at ``/data`` instead of the per-run default.
         memory:
             Modal Function memory request/limit in MiB.
         cpu:
@@ -505,13 +513,18 @@ class MilesRecipe(BaseTrainRecipe):
 
         extra_config:
             Custom configuration written to YAML at ``--custom-config-path``. Keys
-            become Miles arguments and override same-named fields.
+            become Miles arguments and override same-named fields. Custom hook
+            settings must be declared by the hook's ``add_arguments`` or
+            ``config_class``.
         sglang_config:
             SGLang engine settings written to ``--sglang-config`` as YAML.
         apply_chat_template_kwargs:
             Keyword arguments for tokenizer ``apply_chat_template``, passed as JSON.
         train_env_vars:
             Env vars for the training processes, passed as inline JSON.
+        kernel_cache:
+            Keep Triton's compiled kernels and autotune results on the
+            ``triton-cache`` volume, so later runs reuse them.
         multimodal_keys:
             Multimodal dataset columns passed as JSON.
         substep_timing:
@@ -605,6 +618,7 @@ class MilesRecipe(BaseTrainRecipe):
     sglang_server_concurrency: int | None = None
     sglang_tool_call_parser: str | None = None
     sglang_reasoning_parser: str | None = None
+    sglang_cuda_graph_backend_prefill: str | None = None
 
     # ── RL algorithm ────────────────────────────────────────────────────────
     advantage_estimator: str = "grpo"
@@ -617,7 +631,7 @@ class MilesRecipe(BaseTrainRecipe):
     entropy_coef: float = 0.0
     calculate_per_token_loss: bool = False
     loss_type: Literal["policy_loss", "sft_loss"] = "policy_loss"
-    loss_mask_type: Literal["qwen", "qwen3", "distill_qwen"] = "qwen"
+    loss_mask_type: Literal["qwen", "qwen3", "qwen3_5", "distill_qwen"] = "qwen"
     use_tis: bool = False
     skip_actor_forward_only: bool = False
 
@@ -628,6 +642,7 @@ class MilesRecipe(BaseTrainRecipe):
 
     # ── Training and optimizer ──────────────────────────────────────────────
     global_batch_size: int = 4
+    num_steps_per_rollout: int | None = None
     num_epoch: int | None = None
     lr: float = 1e-6
     lr_decay_style: str = "constant"
@@ -731,6 +746,7 @@ class MilesRecipe(BaseTrainRecipe):
     sglang_git_ref: str | None = None
     miles_model_script: str = ""
     miles_model_name: str = ""
+    data_volume_name: str | None = None
     memory: int | tuple[int, int] | None = None
     cpu: float | tuple[float, float] | None = None
     download_cpu: float | None = None
@@ -754,6 +770,7 @@ class MilesRecipe(BaseTrainRecipe):
     sglang_config: dict | str | None = None
     apply_chat_template_kwargs: str | dict = ""
     train_env_vars: dict | str | None = None
+    kernel_cache: bool = False
     multimodal_keys: dict | str | None = None
 
     # ── Validators ───────────────────────────────────────────────────────────
@@ -795,8 +812,8 @@ class MilesRecipe(BaseTrainRecipe):
     @model_validator(mode="after")
     def _validate_gpu_allocation(self) -> "MilesRecipe":
         validate_multi_node_gpu_count(resolve_gpu_allocation(self), self.gpu_type)
-        validate_expandable_segments_env(self, "miles")
-        validate_loss_and_sampling_args(self, "miles")
+        validate_expandable_segments_env(self)
+        validate_loss_and_sampling_args(self)
         validate_recipe_budget(self)
         return self
 
@@ -942,7 +959,6 @@ class MilesRecipe(BaseTrainRecipe):
             "moe_router_pre_softmax",
             "moe_router_enable_expert_bias",
             "apply_layernorm_1p",
-            "use_gated_attention",
             "attention_output_gate",
         ):
             if getattr(arch, key):
@@ -1013,10 +1029,7 @@ class MilesRecipe(BaseTrainRecipe):
                 )
             )
         if self.loss_type == "sft_loss" and not self.sft_supported:
-            raise DojoConfigError(
-                f"{type(self).__name__} requires loss_mask_type='qwen3_5' for "
-                "SFT, but Miles only supports qwen/qwen3/distill_qwen."
-            )
+            raise DojoConfigError(f"{type(self).__name__} does not support SFT")
         _apply_loss_type_fields(
             fields,
             self._escape_hatch_values(),
@@ -1032,9 +1045,13 @@ class MilesRecipe(BaseTrainRecipe):
             out.pop("rollout_max_context_len", None)
         if self._uses_sglang_1_flags():
             for old, new in _SGLANG_1_FLAG_RENAMES.items():
-                if old in out and new not in overrides:
-                    out[new] = out[old]
-                out.pop(old, None)
+                legacy_value = out.pop(old, None)
+                if (
+                    legacy_value not in (None, False, "")
+                    and new not in overrides
+                    and out.get(new) in (None, False, "")
+                ):
+                    out[new] = legacy_value
             if out.pop("sglang_disable_cuda_graph", False):
                 out["sglang_disable_decode_cuda_graph"] = True
                 out["sglang_disable_prefill_cuda_graph"] = True
@@ -1123,7 +1140,6 @@ class MilesRecipe(BaseTrainRecipe):
         )
         from modal_dojo.train_recipes.miles_recipe.qwen3_8b import Qwen3_8B_Recipe
         from modal_dojo.train_recipes.miles_recipe.qwen3_8_27b import (
-            Qwen3_8_27B_Miles_LoRA_Recipe,
             Qwen3_8_27B_Recipe,
         )
         from modal_dojo.train_recipes.miles_recipe.qwen3_asr_1_7b import (
@@ -1150,7 +1166,7 @@ class MilesRecipe(BaseTrainRecipe):
         if model_config.model_name == "Qwen/Qwen3.5-4B":
             return Qwen3_5_4B_Miles_Recipe()
         if model_config.model_name == "Qwen/Qwen3.8-27B":
-            return Qwen3_8_27B_Miles_LoRA_Recipe()
+            return Qwen3_8_27B_Recipe()
         if model_config.model_name == "Qwen/Qwen4-35B-A3B":
             return Qwen4_35B_Miles_LoRA_Recipe()
         if model_config.model_name == "moonshotai/Moonlight-16B-A3B-Instruct":
@@ -1187,7 +1203,6 @@ class MilesRecipe(BaseTrainRecipe):
             "Qwen/Qwen3.6-27B": Qwen3_6_27B_Recipe,
             "Qwen/Qwen3.6-35B-A3B": Qwen3_6_35B_Recipe,
             "Qwen/Qwen3-8B": Qwen3_8B_Recipe,
-            "Qwen/Qwen3.8-27B": Qwen3_8_27B_Recipe,
             "Qwen/Qwen3-ASR-1.7B": Qwen3_ASR_1_7B_Recipe,
             "Qwen/Qwen3-VL-8B-Instruct": Qwen3_VL_8B_Recipe,
         }

@@ -23,7 +23,7 @@ BANNER = (
 )
 FRAMEWORKS = ("modal_dojo.train_recipes.miles_recipe",)
 BASE_RECIPES = {"MilesRecipe"}
-FRAMEWORK_BASES = frozenset({*BASE_RECIPES, "MilesConfig"})
+FRAMEWORK_BASES = frozenset(BASE_RECIPES)
 MODEL_CONFIGS = {name.lower(): getattr(models, name) for name in models.__all__}
 FAMILY_RE = re.compile(r"^([A-Za-z]+(?:\d+(?:\.\d+)*|\d+)?)")
 HF_URL = "https://huggingface.co"

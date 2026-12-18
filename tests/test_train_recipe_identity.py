@@ -11,7 +11,7 @@ from modal_dojo.train_recipes.miles_recipe.qwen3_5_4b import (
 from modal_dojo.train_recipes.miles_recipe.qwen3_4b import Qwen3_4B_Recipe
 
 
-def _config(recipe: MilesRecipe | MilesRecipe, model: ModelConfig) -> TrainConfig:
+def _config(recipe: MilesRecipe, model: ModelConfig) -> TrainConfig:
     return TrainConfig(
         dataset=HuggingFaceDataset(
             hf_repo="some/dataset",
@@ -45,10 +45,6 @@ def test_recipe_subclass_selects_framework_and_builder(
     calls: list[Framework] = []
     monkeypatch.setattr(
         "modal_dojo.common.train._warn_if_external_build_app", lambda: None
-    )
-    monkeypatch.setattr(
-        "modal_dojo.common.train.build_miles_app",
-        lambda **kwargs: calls.append(Framework.MILES),
     )
     monkeypatch.setattr(
         "modal_dojo.common.train.build_miles_app",

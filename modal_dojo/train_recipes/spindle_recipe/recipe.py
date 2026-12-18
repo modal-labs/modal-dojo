@@ -23,7 +23,7 @@ class SpindleRecipe:
     ``program`` is a ``TinkerProgram`` with an async ``run(client, ctx)`` method,
     a tinker-cookbook ``rl_train.Config``, or its
     ``modal_dojo.tinker.cookbook_rl`` wrapper. Requires
-    ``uv sync --extra spindle``. Like Slime and Miles, ``launch()`` starts the
+    ``uv sync --extra spindle``. Like Miles, ``launch()`` starts the
     driver in a detached Modal app and returns a ``TrainingRun`` handle;
     ``train()`` also waits for it. Pass ``base_url`` and ``api_key`` to connect
     directly, or reuse the saved connection / versioned Spindle app in the

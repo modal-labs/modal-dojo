@@ -1,37 +1,35 @@
-"""miles rollout that drives an ASR model via /v1/audio/transcriptions.
+"""Miles rollout that drives an ASR model via /v1/audio/transcriptions.
 
-miles's default rollout posts chat-formatted prompts to /v1/chat/completions.
+Miles' default rollout posts chat-formatted prompts to /v1/chat/completions.
 That works for Qwen-Omni (a chat model with audio content blocks), but Qwen3-ASR
 is served by SGLang as a Whisper-style model on a *different* endpoint:
 
     POST /v1/audio/transcriptions
       file=<wav bytes>, model=<served>, temperature=<T>, prompt=<optional>
 
-This is the miles glue layer: it pulls audio off the miles Sample, POSTs the clip
-to a local SGLang engine, and writes the transcript + training fields back onto the
-Sample. Generic audio decode lives in :mod:`modal_dojo.common.audio`; the
-Qwen3-ASR tokenization in :mod:`modal_dojo.common.models.qwen3_asr_1_7b`.
+This is the Miles glue layer: it pulls audio off the Miles Sample, POSTs the
+clip to a registered SGLang engine, and writes the transcript + training fields
+back onto the Sample. Generic audio decode lives in
+:mod:`modal_dojo.common.audio`; the Qwen3-ASR tokenization in
+:mod:`modal_dojo.common.models.qwen3_asr_1_7b`.
 
 Wire it in via ``MilesRecipe.custom_generate_function`` (``Qwen3_ASR_1_7B_Recipe``
-already does). miles calls it ``n_samples_per_prompt`` times per prompt, sampling
+already does). Miles calls it ``n_samples_per_prompt`` times per prompt, sampling
 at ``sampling_params["temperature"]`` to give GRPO its N samples to score.
-
-Single node only: engines are addressed on the local Ray node. Multi-node rollout
-(cross-node engine discovery) is not supported here.
 """
 
 from __future__ import annotations
 
 import asyncio
 import io
-from typing import Any  # miles's runtime arg/Sample objects have no public type
+from typing import Any  # Miles runtime arg/Sample objects have no public type
 
 from modal_dojo.common.audio import coerce_audio_to_bytes
 from modal_dojo.common.models.qwen3_asr_1_7b import encode_training_inputs
 
 
 def _iter_content_items(prompt: Any):
-    """Yield each content item from a miles conversation-list prompt."""
+    """Yield each content item from a Miles conversation-list prompt."""
     if not isinstance(prompt, list):
         return
     for msg in prompt:
@@ -41,16 +39,16 @@ def _iter_content_items(prompt: Any):
 
 
 def _audio_ref(sample: Any) -> Any:
-    """Pull the raw audio reference (data-URI / bytes) off a miles Sample.
+    """Pull the raw audio reference (data-URI / bytes) off a Miles Sample.
 
     The audio transcription dataset returns ``False`` from
-    ``apply_chat_template()``, so miles keeps ``sample.prompt`` a conversation list
+    ``apply_chat_template()``, so Miles keeps ``sample.prompt`` a conversation list
     and the audio rides in the message content as
-    ``{"type": "audio", "audio": <data-uri>}`` (miles's ``process_vision_info``
+    ``{"type": "audio", "audio": <data-uri>}`` (Miles' ``process_vision_info``
     extracts only images/videos, so audio never reaches ``multimodal_inputs``).
     Fail loudly if it's missing — a silent miss would train on audio-free prompts.
 
-    This is the miles ``Sample -> data`` seam; decoding ``data -> bytes`` is the
+    This is the Miles ``Sample -> data`` seam; decoding ``data -> bytes`` is the
     framework-agnostic :func:`modal_dojo.common.audio.coerce_audio_to_bytes`.
     """
     for item in _iter_content_items(getattr(sample, "prompt", None)):
@@ -59,45 +57,23 @@ def _audio_ref(sample: Any) -> Any:
             if ref:
                 return ref
     raise RuntimeError(
-        "transcription_rollout: no audio on the miles Sample. Expected a "
+        "transcription_rollout: no audio on the Miles Sample. Expected a "
         "conversation-list prompt with a {'type': 'audio', 'audio': <data-uri>} item."
     )
 
 
-def _engine_bases(args: Any) -> list[str]:
-    """Local SGLang engine base URLs to try, in order.
+async def _engine_bases(args: Any) -> list[str]:
+    """Registered SGLang engine base URLs.
 
-    The miles router doesn't proxy /v1/audio/transcriptions (404s on its fixed Rust
-    routes), so we POST to engines directly. Colocated engines bind to the Ray node
-    IP at ports ``base_port, base_port + 2, …`` (one per GPU). We list a few host
-    candidates (Ray node IP, then localhost) × those ports and try them in order;
-    they're interchangeable, so the first reachable one wins.
+    The default sgl-router does not proxy ``/v1/audio/transcriptions``, so POST
+    to the engines directly. Miles allocates engine ports dynamically; discover
+    the registered workers through the router instead of assuming a port layout.
     """
-    import socket
-
-    base_port = int(getattr(args, "sglang_server_port", None) or 15000)
-    n_engines = int(
-        getattr(args, "rollout_num_gpus", 0)
-        or getattr(args, "actor_num_gpus_per_node", 1)
-        or 1
+    from miles.rollout.inference_rollout.inference_rollout_train import (
+        get_worker_urls,
     )
-    ports = [base_port + 2 * i for i in range(max(n_engines, 1) + 1)]
 
-    hosts: list[str] = []
-    try:
-        import ray
-
-        hosts.append(ray.util.get_node_ip_address())
-    except (ImportError, RuntimeError):
-        pass
-    try:
-        hosts.append(socket.gethostbyname(socket.gethostname()))
-    except OSError:
-        pass
-    hosts.append("127.0.0.1")
-
-    bases = [f"http://{host}:{port}" for host in hosts if host for port in ports]
-    return list(dict.fromkeys(bases))  # de-dup, preserve order
+    return list(dict.fromkeys(url.rstrip("/") for url in await get_worker_urls(args)))
 
 
 def _build_form(audio_bytes: bytes, model: str, temperature: float, prompt: str) -> Any:
@@ -149,10 +125,10 @@ async def _transcribe(
 
 
 def _populate_training_fields(args: Any, sample: Any, audio_bytes: bytes) -> None:
-    """Map the model's encoded inputs onto the miles Sample for training.
+    """Map the model's encoded inputs onto the Miles Sample for training.
 
     Delegates Qwen3-ASR tokenization (prompt + expanded ``<audio_pad>``, mel
-    features) to the model module, then writes miles's token / response-length /
+    features) to the model module, then writes Miles' token / response-length /
     loss-mask / multimodal fields. ``response_length`` and ``loss_mask`` cover the
     response only.
     """
@@ -172,7 +148,7 @@ def _populate_training_fields(args: Any, sample: Any, audio_bytes: bytes) -> Non
 async def transcription_rollout(args: Any, sample: Any, sampling_params: dict) -> Any:
     """Drive Qwen3-ASR (served on /v1/audio/transcriptions) for one sample.
 
-    miles calls this ``n_samples_per_prompt`` times per prompt; GRPO's sampling
+    Miles calls this ``n_samples_per_prompt`` times per prompt; GRPO's sampling
     diversity comes from temperature. We POST the clip, set ``sample.response`` to
     the transcript, then populate the trainer's token + multimodal fields so the
     actor's log-probs are audio-conditioned.
@@ -190,7 +166,7 @@ async def transcription_rollout(args: Any, sample: Any, sampling_params: dict) -
     hint = getattr(sample, "prompt_text", "") or ""
     hint = hint.replace("<audio>", "").strip() if isinstance(hint, str) else ""
 
-    bases = _engine_bases(args)
+    bases = await _engine_bases(args)
     async with aiohttp.ClientSession(
         timeout=aiohttp.ClientTimeout(total=120)
     ) as session:

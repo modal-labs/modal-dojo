@@ -4,8 +4,6 @@ import importlib.util
 from pathlib import Path
 from types import ModuleType
 
-import pytest
-
 from modal_dojo.common.launcher_helpers import (
     mount_caller_source,
     ship_callable,
@@ -83,14 +81,18 @@ def test_ship_callable_flattens_sibling_file(tmp_path: Path) -> None:
     ]
 
 
-@pytest.mark.parametrize("recipe_cls", [MilesRecipe])
-def test_recipe_hooks_ship_closures_to_framework_destinations(recipe_cls):
+def test_recipe_hooks_ship_closures_to_framework_destinations():
     captured = "closure value"
 
     def hook():
         return captured
 
-    recipe = recipe_cls(
+    def add_arguments(parser):
+        parser.add_argument("--hook-setting", default=1)
+
+    hook.add_arguments = add_arguments
+
+    recipe = MilesRecipe(
         custom_rm_function=hook,
         custom_generate_function=hook,
         custom_reward_post_process_function=hook,
@@ -104,7 +106,7 @@ def test_recipe_hooks_ship_closures_to_framework_destinations(recipe_cls):
         RecordingImage(),
         recipe,
         caller_script=str(Path(__file__).resolve()),
-        reward_post_process_in_config=recipe_cls is MilesRecipe,
+        reward_post_process_in_config=False,
     )
 
     shipped = set()
@@ -113,6 +115,7 @@ def test_recipe_hooks_ship_closures_to_framework_destinations(recipe_cls):
         namespace: dict = {}
         exec(compile(source.read_text(), str(source), "exec"), namespace)
         assert namespace["hook"]() == captured  # closures ship by value
+        assert callable(namespace["hook"].add_arguments)
         shipped.add(f"{Path(options['remote_path']).stem}.hook")
         source.unlink()
 
@@ -122,7 +125,7 @@ def test_recipe_hooks_ship_closures_to_framework_destinations(recipe_cls):
         config["custom_rm_path"],
         config["custom_generate_function_path"],
         fields["rollout_function_path"],
-        config[reward_key] if recipe_cls is MilesRecipe else fields[reward_key],
+        fields[reward_key],
         *(
             config[f"modal_dojo_{name}_path"]
             for name in _WRAPPED_HOOKS

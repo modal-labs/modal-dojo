@@ -95,7 +95,7 @@ def _package_public_definitions(package_root: str) -> set[str]:
     return names
 
 
-def _base_recipe_for(framework, model_config):
+def _base_recipe_for(framework, model_config, recipe_name=None):
     """The framework's base recipe for a model, importing only that framework.
 
     Same rule as ``validation_backends.build_recipe_and_dataset``: each
@@ -105,9 +105,9 @@ def _base_recipe_for(framework, model_config):
     from modal_dojo.common.models.validation import Framework
 
     if framework is Framework.MILES:
-        from modal_dojo.train_recipes.miles_recipe import MilesRecipe
+        from scripts.validation_backends.miles import resolve_miles_recipe
 
-        return MilesRecipe.get_base_recipe(model_config)
+        return resolve_miles_recipe(model_config, recipe_name)
     raise ValueError(f"no base recipe lookup for framework {framework!r}")
 
 
@@ -128,7 +128,9 @@ def _model_index() -> tuple[dict[str, frozenset[str]], dict[str, frozenset[str]]
     for config in _ValidationConfig.select():
         class_to_models[config.model_config.__name__].add(config.name)
         framework_to_models[config.framework.value].add(config.name)
-        recipe = _base_recipe_for(config.framework, config.model_config())
+        recipe = _base_recipe_for(
+            config.framework, config.model_config(), config.recipe_name
+        )
         if recipe is not None:
             class_to_models[type(recipe).__name__].add(config.name)
 

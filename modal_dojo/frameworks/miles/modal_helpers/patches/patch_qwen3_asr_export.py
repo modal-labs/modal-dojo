@@ -99,7 +99,7 @@ def main() -> None:
     )
     dispatch_anchor = (
         '    elif "qwen2" in model_name or "qwen3" in model_name:\n'
-        "        converted_named_tensors = convert_qwen2_to_hf(args, name, param)\n"
+        "        converted_named_tensors = convert_qwen2_to_hf(args.backend, name, param)\n"
     )
     if dispatch_anchor not in s:
         print(
@@ -109,7 +109,7 @@ def main() -> None:
     s = s.replace(
         dispatch_anchor,
         '    elif "qwen3asr" in model_name or "qwen3_asr" in model_name:\n'
-        "        converted_named_tensors = convert_qwen3_asr_to_hf(args, name, param)\n"
+        "        converted_named_tensors = convert_qwen3_asr_to_hf(args.backend, name, param)\n"
         + dispatch_anchor,
         1,
     )

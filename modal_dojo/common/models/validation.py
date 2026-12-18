@@ -47,6 +47,8 @@ class _ValidationConfig:
     # Which framework's ``get_base_recipe`` trains this model.
     framework: Framework
     loss_type: str = "policy_loss"
+    # Registry export name when one model has multiple recipes on a framework.
+    recipe_name: str | None = None
     timeout_s: int = 60 * 60
 
     @property
@@ -114,6 +116,9 @@ VALIDATION_CONFIGS: set[_ValidationConfig] = {
     _ValidationConfig("Qwen3.5-0.8B", Qwen3_5_0_8B, Framework.MILES),
     _ValidationConfig("Qwen3.5-2B", Qwen3_5_2B, Framework.MILES),
     _ValidationConfig("Qwen3.5-4B", Qwen3_5_4B, Framework.MILES),
+    _ValidationConfig(
+        "Qwen3.5-4B-SFT", Qwen3_5_4B, Framework.MILES, loss_type="sft_loss"
+    ),
     _ValidationConfig("Qwen3.5-9B", Qwen3_5_9B, Framework.MILES, timeout_s=2 * 60 * 60),
     _ValidationConfig(
         "Qwen3.6-27B", Qwen3_6_27B, Framework.MILES, timeout_s=2 * 60 * 60
@@ -122,10 +127,18 @@ VALIDATION_CONFIGS: set[_ValidationConfig] = {
         "Qwen3.6-35B-A3B", Qwen3_6_35B, Framework.MILES, timeout_s=2 * 60 * 60
     ),
     _ValidationConfig(
-        "Qwen3.8-27B", Qwen3_8_27B, Framework.MILES, timeout_s=2 * 60 * 60
+        "Qwen3.8-27B",
+        Qwen3_8_27B,
+        Framework.MILES,
+        timeout_s=2 * 60 * 60,
+        recipe_name="Qwen3_8_27B_Recipe",
     ),
     _ValidationConfig(
-        "Qwen3.8-27B-Miles-LoRA", Qwen3_8_27B, Framework.MILES, timeout_s=2 * 60 * 60
+        "Qwen3.8-27B-Miles-LoRA",
+        Qwen3_8_27B,
+        Framework.MILES,
+        timeout_s=2 * 60 * 60,
+        recipe_name="Qwen3_8_27B_Miles_LoRA_Recipe",
     ),
     _ValidationConfig(
         "Qwen4-35B-A3B-Miles-LoRA", Qwen4_35B, Framework.MILES, timeout_s=3 * 60 * 60

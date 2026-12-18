@@ -1,9 +1,9 @@
 """Trace / image / trajectory extraction from framework Samples for dashboard
 rollout reporting.
 
-Shared by the miles framework (miles is a slime fork; its Sample
-carries the same prompt/response/reward/metadata/multimodal fields). Everything
-here is duck-typed so neither framework need be importable; heavy optional deps
+Shared by the miles framework, whose Sample carries
+prompt/response/reward/metadata/multimodal fields. Everything
+here is duck-typed so miles need not be importable; heavy optional deps
 (PIL) are imported lazily inside the functions that need them.
 """
 

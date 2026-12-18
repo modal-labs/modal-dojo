@@ -39,6 +39,7 @@ from modal_dojo.train_recipes.miles_recipe.qwen3_4b import Qwen3_4B_Recipe
 from modal_dojo.train_recipes.miles_recipe.qwen3_5_0_8b import (
     Qwen3_5_0_8B_Recipe,
 )
+from modal_dojo.train_recipes.miles_recipe.qwen3_6_27b import Qwen3_6_27B_Recipe
 
 _RECIPE_PACKAGES = ("modal_dojo.train_recipes.miles_recipe",)
 
@@ -73,7 +74,7 @@ def _model_recipe_classes() -> list[type[MilesRecipe]]:
                 for _, recipe_cls in inspect.getmembers(module, inspect.isclass)
                 if recipe_cls.__module__ == module.__name__
                 and "Recipe" in recipe_cls.__name__
-                and issubclass(recipe_cls, (MilesRecipe, MilesRecipe))
+                and issubclass(recipe_cls, MilesRecipe)
             )
     return classes
 
@@ -174,9 +175,8 @@ def test_miles_recipe_uses_shared_sampling_defaults() -> None:
     assert recipe.rollout_batch_size == 2
 
 
-@pytest.mark.parametrize("recipe_cls", [MilesRecipe])
-def test_save_interval_follows_extra_config_num_rollout(recipe_cls, tmp_path) -> None:
-    recipe = recipe_cls(num_rollout=1, extra_config={"num_rollout": 10})
+def test_save_interval_follows_extra_config_num_rollout(tmp_path) -> None:
+    recipe = MilesRecipe(num_rollout=1, extra_config={"num_rollout": 10})
     assert recipe._fields()["save_interval"] == 10
 
     prepare_launch_config(
@@ -200,6 +200,18 @@ def test_inkling_patches_router_startup_timeout() -> None:
     assert any("PATCHED_ROUTER_STARTUP_TIMEOUT" in src for src in sources)
     assert any("PATCHED_QKVR_CPU_MERGE" in src for src in sources)
     assert "echo extra" in recipe.image_run_commands
+
+
+def test_sglang1_legacy_rename_preserves_canonical_values() -> None:
+    args = Qwen3_6_27B_Recipe().cli_args()
+    values = dict(zip(args, args[1:]))
+
+    assert values["--sglang-mamba-radix-cache-strategy"] == "extra_buffer"
+    assert "--sglang-mamba-scheduler-strategy" not in args
+
+    legacy_args = Inkling_Small_Recipe().cli_args()
+    legacy_values = dict(zip(legacy_args, legacy_args[1:]))
+    assert legacy_values["--sglang-mamba-radix-cache-strategy"] == "extra_buffer"
 
 
 def test_model_recipe_uses_its_class_defaults() -> None:
@@ -233,16 +245,15 @@ def test_prepare_recipe_does_not_mutate_stored_launch_callables() -> None:
     assert second.custom_rm_function is custom_rm_function
 
 
-@pytest.mark.parametrize(("recipe_cls", "framework"), [(MilesRecipe, "miles")])
-def test_sft_loss_emits_native_sft_flags(recipe_cls, framework) -> None:
-    recipe = recipe_cls(global_batch_size=8, n_samples_per_prompt=4, num_epoch=3)
+def test_sft_loss_emits_native_sft_flags() -> None:
+    recipe = MilesRecipe(global_batch_size=8, n_samples_per_prompt=4, num_epoch=3)
     assert "--loss-type" not in recipe.cli_args(dataset=_dataset())
     recipe.loss_type = "sft_loss"
     args = recipe.cli_args(dataset=_dataset())
     values = dict(zip(args, args[1:]))
     assert values["--loss-type"] == "sft_loss"
     assert values["--rollout-function-path"] == (
-        f"{framework}.rollout.sft_rollout.generate_rollout"
+        "miles.rollout.sft_rollout.generate_rollout"
     )
     assert values["--n-samples-per-prompt"] == "1"
     assert values["--rollout-batch-size"] == "8"
@@ -253,12 +264,11 @@ def test_sft_loss_emits_native_sft_flags(recipe_cls, framework) -> None:
     assert not {"--apply-chat-template", "--num-rollout", "--colocate"} & set(args)
     assert values["--save-interval"] == str(SAVE_AT_EPOCH_ENDS_ONLY)
     assert recipe.gpu_allocation.rollout_gpus == 0
-    assert recipe.train_async is (recipe_cls is MilesRecipe)
+    assert recipe.train_async
 
 
-@pytest.mark.parametrize("recipe_cls", [MilesRecipe])
-def test_extra_config_num_epoch_skips_rollout_save_interval(recipe_cls) -> None:
-    recipe = recipe_cls(
+def test_extra_config_num_epoch_skips_rollout_save_interval() -> None:
+    recipe = MilesRecipe(
         loss_type="sft_loss",
         num_rollout=1,
         extra_config={"num_epoch": 3},
@@ -268,9 +278,10 @@ def test_extra_config_num_epoch_skips_rollout_save_interval(recipe_cls) -> None:
     assert "--num-rollout" not in args
 
 
-def test_sft_qwen35_raises() -> None:
-    with pytest.raises(DojoConfigError, match="qwen3_5"):
-        Qwen3_5_0_8B_Recipe(loss_type="sft_loss").cli_args(dataset=_dataset())
+def test_sft_qwen35_emits_loss_mask_type_qwen3_5() -> None:
+    assert "--loss-mask-type" not in Qwen3_5_0_8B_Recipe().cli_args(dataset=_dataset())
+    args = Qwen3_5_0_8B_Recipe(loss_type="sft_loss").cli_args(dataset=_dataset())
+    assert dict(zip(args, args[1:]))["--loss-mask-type"] == "qwen3_5"
 
 
 def test_sft_none_global_batch_size_uses_rollout_batch_size() -> None:
@@ -282,10 +293,9 @@ def test_sft_none_global_batch_size_uses_rollout_batch_size() -> None:
     assert values["--rollout-batch-size"] == str(recipe.rollout_batch_size)
 
 
-def test_miles_qwen35_sft_raises() -> None:
-    recipe = Qwen3_5_4B_Miles_Recipe(loss_type="sft_loss")
-    with pytest.raises(DojoConfigError, match="qwen3_5"):
-        recipe.cli_args(dataset=_dataset())
+def test_qwen35_4b_sft_emits_loss_mask_type_qwen3_5() -> None:
+    args = Qwen3_5_4B_Miles_Recipe(loss_type="sft_loss").cli_args(dataset=_dataset())
+    assert dict(zip(args, args[1:]))["--loss-mask-type"] == "qwen3_5"
 
 
 def test_sft_extra_config_batch_keeps_rollout_in_sync() -> None:
@@ -307,7 +317,6 @@ def test_sft_extra_config_conflicting_batches_raise() -> None:
         recipe.cli_args(dataset=_dataset())
 
 
-@pytest.mark.parametrize("recipe_cls", [MilesRecipe])
 @pytest.mark.parametrize(
     ("field_loss", "hatch_loss", "expectation"),
     [
@@ -329,15 +338,12 @@ def test_sft_extra_config_conflicting_batches_raise() -> None:
         ("policy_loss", "custom_loss", nullcontext()),
     ],
 )
-def test_extra_config_loss_type_raises(
-    recipe_cls, field_loss, hatch_loss, expectation
-) -> None:
-    recipe = recipe_cls(loss_type=field_loss, extra_config={"loss_type": hatch_loss})
+def test_extra_config_loss_type_raises(field_loss, hatch_loss, expectation) -> None:
+    recipe = MilesRecipe(loss_type=field_loss, extra_config={"loss_type": hatch_loss})
     with expectation:
         recipe.cli_args(dataset=_dataset())
 
 
-@pytest.mark.parametrize("recipe_cls", [MilesRecipe])
 @pytest.mark.parametrize(
     ("colocate", "expectation"),
     [
@@ -345,8 +351,8 @@ def test_extra_config_loss_type_raises(
         (False, nullcontext()),
     ],
 )
-def test_sft_extra_config_forced_override(recipe_cls, colocate, expectation) -> None:
-    recipe = recipe_cls(loss_type="sft_loss", extra_config={"colocate": colocate})
+def test_sft_extra_config_forced_override(colocate, expectation) -> None:
+    recipe = MilesRecipe(loss_type="sft_loss", extra_config={"colocate": colocate})
     with expectation:
         recipe.cli_args(dataset=_dataset())
 

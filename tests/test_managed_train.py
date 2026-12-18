@@ -8,7 +8,7 @@ from modal_dojo import (
     ManagedTrainConfig,
     ModelConfig,
     Qwen3_5_4B,
-    Qwen3_5_4B_Recipe,
+    Qwen3_5_4B_Miles_Recipe,
 )
 from modal_dojo.common.errors import DojoConfigError
 from modal_dojo.train_recipes.miles_recipe.recipe import MilesRecipe
@@ -48,16 +48,16 @@ def test_uses_preset_and_wires_environment():
     managed = ManagedTrainConfig(Qwen3_5_4B(), env, Budget(max_rollouts=7))
 
     recipe = managed.recipe
-    assert type(recipe) is Qwen3_5_4B_Recipe
+    assert type(recipe) is Qwen3_5_4B_Miles_Recipe
     assert recipe.num_rollout == 7
     assert recipe.budget == Budget(max_rollouts=7)
     assert recipe.custom_rm_function is exact_match
-    assert recipe.extra_config["custom_generate_function_path"].endswith("multi_turn")
+    assert recipe.custom_generate_function is multi_turn
     # One task: the batch shrinks to it, one update per rollout.
     assert recipe.rollout_batch_size == 1
     assert recipe.global_batch_size == recipe.n_samples_per_prompt
     assert managed.train_config.dataset is env.dataset
-    assert recipe.lr == Qwen3_5_4B_Recipe().lr  # preset values kept
+    assert recipe.lr == Qwen3_5_4B_Miles_Recipe().lr  # preset values kept
 
 
 def test_overrides_win_and_are_checked():
@@ -92,14 +92,14 @@ def test_keeps_preset_batch_when_tasks_suffice():
     recipe = ManagedTrainConfig(
         Qwen3_5_4B(), Environment(_Rows(3), exact_match), Budget(max_rollouts=1)
     ).recipe
-    preset = Qwen3_5_4B_Recipe()
+    preset = Qwen3_5_4B_Miles_Recipe()
     assert (recipe.rollout_batch_size, recipe.global_batch_size) == (
         preset.rollout_batch_size,
         preset.global_batch_size,
     )
 
 
-def test_falls_back_to_miles_and_rejects_unknown_models():
+def test_uses_miles_preset_and_rejects_unknown_models():
     env = Environment(_Rows(1), exact_match)
     recipe = ManagedTrainConfig(Gemma4_26B_A4B(), env, Budget(max_rollouts=1)).recipe
     assert isinstance(recipe, MilesRecipe)
@@ -129,7 +129,7 @@ def test_context_length_sets_rollout_and_batch_limits():
 
     small = Environment(_Rows(1), exact_match, max_context_len=1024)
     recipe = ManagedTrainConfig(Qwen3_5_4B(), small, Budget(max_rollouts=1)).recipe
-    assert recipe.max_tokens_per_gpu == Qwen3_5_4B_Recipe().max_tokens_per_gpu
+    assert recipe.max_tokens_per_gpu == Qwen3_5_4B_Miles_Recipe().max_tokens_per_gpu
 
     miles = ManagedTrainConfig(Gemma4_26B_A4B(), env, Budget(max_rollouts=1)).recipe
     assert miles.rollout_max_response_len == 32_767

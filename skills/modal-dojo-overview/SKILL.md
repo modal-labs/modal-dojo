@@ -37,7 +37,7 @@ modal_dojo/         <- installable package
 │   ├── framework.py        <- resolve_caller_module, TOOLS_*
 │   └── ray_cluster.py      <- ModalRayCluster helper (used by miles)
 ├── frameworks/             <- one subpackage per training framework
-│   
+│   ├── miles/              <- Miles GRPO (Ray + Megatron + SGLang)
 └── tools/                  <- shared scripts mounted on every image at
                               /opt/modal-dojo/tools (see "Tools" below)
 
@@ -116,8 +116,7 @@ training run use a fresh path and attempt materialization independently.
 
 ### `TrainConfig` + recipe
 
-`TrainConfig` composes `dataset`, `model`, and a recipe (`MilesRecipe` /
-`MilesRecipe`). It also accepts an optional, separate `eval_dataset` for the
+`TrainConfig` composes `dataset`, `model`, and a recipe (`MilesRecipe`). It also accepts an optional, separate `eval_dataset` for the
 framework's internal evaluation loop; this is independent from explicit
 offline evaluation over `eval_dataset.rows()`. Recipes carry Modal infra +
 framework CLI flags (`extra="forbid"`). Call `.train()` / `.launch()` — no

@@ -1,9 +1,8 @@
 """Compat shim: teach miles's load_processor about Qwen3-ASR.
 
-For ``qwen3_asr``, transformers' AutoProcessor returns a bare tokenizer, so miles
-falls back to its GLM-4V processor and crashes (``NoneType video_processor``).
-sglang already ships a ``Qwen3ASRProcessor`` — use it before the GLM-4V fallback.
-Report upstream so this can be dropped.
+transformers 5.19 has a Qwen3-ASR processor implementation but no AutoProcessor
+mapping for it, so ``load_processor`` returns None. sglang ships the composite
+processor the rollout engine uses; load it when the checkpoint is Qwen3-ASR.
 
 Idempotent. Run at image build:  python patch_qwen3asr_processor.py
 """
@@ -13,8 +12,7 @@ import pathlib
 _HELPER = '''
 
 def _try_load_qwen3_asr_processor(name_or_path, **kwargs):
-    """Qwen3-ASR has no transformers AutoProcessor entry; build sglang's composite
-    WhisperFeatureExtractor + tokenizer processor (the same one the engine uses)."""
+    """Build sglang's composite WhisperFeatureExtractor + tokenizer processor."""
     try:
         from transformers import AutoConfig
 
@@ -32,6 +30,21 @@ def _try_load_qwen3_asr_processor(name_or_path, **kwargs):
 
 '''
 
+_LOAD_ANCHOR = """    if isinstance(proc, PreTrainedTokenizerBase) or not isinstance(proc, ProcessorMixin):
+        proc = None
+
+    return proc
+"""
+
+_LOAD_REPLACEMENT = """    if isinstance(proc, PreTrainedTokenizerBase) or not isinstance(proc, ProcessorMixin):
+        proc = None
+
+    if proc is None:
+        proc = _try_load_qwen3_asr_processor(name_or_path, **kwargs)
+
+    return proc
+"""
+
 
 def main() -> None:
     p = pathlib.Path("/root/miles/miles/utils/processing_utils.py")
@@ -42,20 +55,11 @@ def main() -> None:
     if "_try_load_qwen3_asr_processor" in s:
         print("compat: miles processor already patched")
         return
-    if "def _try_load_glm4v_processor(" not in s:
+    if "def load_processor(" not in s or _LOAD_ANCHOR not in s:
         print("compat: WARNING — miles load_processor shape changed; skipping")
         return
-    s = s.replace(
-        "def _try_load_glm4v_processor(",
-        _HELPER + "def _try_load_glm4v_processor(",
-        1,
-    )
-    s = s.replace(
-        "        proc = _try_load_glm4v_processor(name_or_path, **kwargs)",
-        "        proc = _try_load_qwen3_asr_processor(name_or_path, **kwargs)"
-        " or _try_load_glm4v_processor(name_or_path, **kwargs)",
-        1,
-    )
+    s = s.replace("def load_processor(", _HELPER + "def load_processor(", 1)
+    s = s.replace(_LOAD_ANCHOR, _LOAD_REPLACEMENT, 1)
     p.write_text(s)
     print("compat: patched miles load_processor for qwen3_asr")
 

@@ -19,6 +19,20 @@ def _tokenizer(name: str) -> PreTrainedTokenizerBase:
     return AutoTokenizer.from_pretrained(name, trust_remote_code=True)
 
 
+# Miles hands each custom hook an immutable config view; this shared module
+# carries the mutable curriculum state instead.
+_curriculum_tail: int | None = None
+
+
+def _get_curriculum_tail() -> int | None:
+    return _curriculum_tail
+
+
+def _set_curriculum_tail(value: int) -> None:
+    global _curriculum_tail
+    _curriculum_tail = value
+
+
 @dataclass
 class Observation:
     text: str = ""

@@ -46,6 +46,7 @@ from modal_dojo.train_recipes.miles_recipe.qwen3_5_0_8b import Qwen3_5_0_8B_Reci
 from modal_dojo.train_recipes.miles_recipe.qwen3_5_2b import Qwen3_5_2B_Recipe
 from modal_dojo.train_recipes.miles_recipe.qwen3_5_4b import (
     Qwen3_5_4B_Miles_Recipe,
+    Qwen3_5_4B_Recipe as Qwen3_5_4B_Recipe,
 )
 from modal_dojo.train_recipes.miles_recipe.qwen3_5_9b import Qwen3_5_9B_Recipe
 from modal_dojo.train_recipes.miles_recipe.qwen3_6_27b import Qwen3_6_27B_Recipe

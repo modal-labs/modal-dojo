@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import copy
 import hashlib
+import json
 import os
 import shlex
 import subprocess
@@ -16,7 +17,7 @@ from modal_dojo.common import (
     hf_secrets,
     proxy_auth_secrets,
 )
-from modal_dojo.common.checkpoint import Checkpoint
+from modal_dojo.common.checkpoint import Checkpoint, CheckpointType
 from modal_dojo.common.dataset import DatasetConfig, HarborTasks, _SftDataset
 from modal_dojo.common.errors import DojoConfigError
 from modal_dojo.common.run_image import remember_run_image
@@ -70,7 +71,9 @@ from modal_dojo.common.convert_lock import (
     release_convert_lock as _release_convert_lock,
 )
 from modal_dojo.common.torch_dist_checkpoint import (
+    is_complete_torch_dist_checkpoint_dir,
     is_complete_torch_dist_checkpoint_storage,
+    parse_torch_dist_iteration,
 )
 from modal_dojo.train_recipes.miles_recipe.recipe import (
     CHECKPOINTS_PATH,
@@ -116,6 +119,34 @@ _PATCH_ADVANTAGE_DIST_B64 = encode_patch("patch_advantage_distribution", _MILES_
 _PATCH_SUBSTEP_TIMING_B64 = encode_patch("patch_substep_timing", _MILES_PATCHES)
 _PATCH_BUDGET_STOP_B64 = budget_stop_patch(MILES_ROOT)
 _PATCH_ZERO_STD_B64 = encode_patch("patch_zero_std_metrics", _MILES_PATCHES)
+_PATCH_MULTIMODAL_PROMPT_FILTER_B64 = encode_patch(
+    "patch_multimodal_prompt_filter", _MILES_PATCHES
+)
+_PATCH_OPD_NAN_TEACHER_B64 = encode_patch("patch_opd_nan_teacher", _MILES_PATCHES)
+_PATCH_QWEN3_5_LOSS_MASK_B64 = encode_patch("patch_qwen3_5_loss_mask", _MILES_PATCHES)
+_PATCH_GLOBAL_PLAN_B64 = encode_patch("patch_global_plan", _MILES_PATCHES)
+_PATCH_LOG_ELIDE_B64 = encode_patch("patch_log_elide", _MILES_PATCHES)
+_PATCH_VLM_CRITIC_VALUE_HEAD_B64 = encode_patch(
+    "patch_vlm_critic_value_head", _MILES_PATCHES
+)
+
+_MILES_SOURCE_PATCH_COMMANDS = (
+    f"echo {_PATCH_MULTIMODAL_PROMPT_FILTER_B64} | base64 -d | python3",
+    f"echo {_PATCH_OPD_NAN_TEACHER_B64} | base64 -d | python3",
+    f"echo {_PATCH_QWEN3_5_LOSS_MASK_B64} | base64 -d | python3",
+    f"echo {_PATCH_GLOBAL_PLAN_B64} | base64 -d | python3",
+    f"echo {_PATCH_LOG_ELIDE_B64} | base64 -d | python3",
+)
+
+
+def _miles_source_patch_commands(recipe: MilesRecipe) -> tuple[str, ...]:
+    commands = list(_MILES_SOURCE_PATCH_COMMANDS)
+    if recipe.megatron_to_hf_mode == "bridge":
+        commands.append(
+            f"echo {_PATCH_VLM_CRITIC_VALUE_HEAD_B64} | base64 -d | python3"
+        )
+    return tuple(commands)
+
 
 _REPORTING_PATCH_COMMANDS = (
     f"echo {_PATCH_ZERO_STD_B64} | base64 -d | python3",
@@ -178,6 +209,194 @@ def _require_bridge_ref_load(ref_load: str) -> None:
         raise RuntimeError(f"ref_load {ref_load!r} is missing or empty")
 
 
+def _effective_ref_load(miles: MilesRecipe) -> str:
+    """Return ``ref_load`` with ``extra_config`` override precedence."""
+    hatch = miles._escape_hatch_values()
+    if "ref_load" in hatch:
+        return str(hatch["ref_load"] or "")
+    return str(miles.ref_load or "")
+
+
+def _is_selected_megatron_parent(checkpoint: Checkpoint | None, save_path: str) -> bool:
+    return (
+        checkpoint is not None
+        and checkpoint.checkpoint_type == CheckpointType.megatron
+        and PurePosixPath(checkpoint.path).parent == PurePosixPath(save_path)
+    )
+
+
+def _is_user_managed_reference(
+    save_path: str,
+    *,
+    explicit_ref_load: bool,
+    checkpoint: Checkpoint | None = None,
+) -> bool:
+    """Whether ``save_path`` is an existing user reference Dojo must not delete."""
+    if _is_selected_megatron_parent(checkpoint, save_path):
+        return True
+    return (
+        explicit_ref_load
+        and os.path.exists(save_path)
+        and not os.path.isfile(os.path.join(save_path, _CONVERSION_CONFIG_FILE))
+    )
+
+
+def _validate_user_reference_checkpoint(
+    save_path: str,
+    *,
+    checkpoint: Checkpoint | None = None,
+    ref_ckpt_step: object = None,
+) -> str:
+    """Validate an existing user-supplied Megatron reference without deleting it."""
+    if not os.path.isdir(save_path):
+        raise ValueError(
+            f"Selected reference checkpoint is not a directory: {save_path}"
+        )
+    if ref_ckpt_step is not None:
+        if (
+            isinstance(ref_ckpt_step, bool)
+            or not isinstance(ref_ckpt_step, int)
+            or ref_ckpt_step < 0
+        ):
+            raise ValueError(f"Invalid ref_ckpt_step: {ref_ckpt_step!r}")
+        target = os.path.join(save_path, f"iter_{ref_ckpt_step:07d}")
+        if not is_complete_torch_dist_checkpoint_dir(target):
+            raise ValueError(f"Selected reference checkpoint is incomplete: {target}")
+        return target
+    if is_complete_torch_dist_checkpoint_dir(save_path):
+        return save_path
+    if _is_selected_megatron_parent(checkpoint, save_path):
+        assert checkpoint is not None
+        if not is_complete_torch_dist_checkpoint_dir(checkpoint.path):
+            raise ValueError(
+                f"Selected reference checkpoint is incomplete: {checkpoint.path}"
+            )
+        return checkpoint.path
+    if has_torch_dist_checkpoint(
+        save_path, is_complete=is_complete_torch_dist_checkpoint_dir
+    ):
+        return save_path
+    raise ValueError(
+        f"Reference checkpoint at {save_path} is incomplete and has no conversion "
+        "metadata; refusing to delete a user-provided directory."
+    )
+
+
+def _resolve_ref_load_defaults(miles: MilesRecipe, model: ModelConfig) -> bool:
+    """Apply the non-bridge conversion cache path when ``ref_load`` is unset."""
+    explicit = bool(_effective_ref_load(miles))
+    if (
+        not explicit
+        and isinstance(miles.extra_config, dict)
+        and "ref_load" in miles.extra_config
+    ):
+        cleaned = {k: v for k, v in miles.extra_config.items() if k != "ref_load"}
+        object.__setattr__(miles, "extra_config", cleaned or None)
+        if miles.ref_load:
+            object.__setattr__(miles, "ref_load", "")
+    if model and miles.megatron_to_hf_mode != "bridge" and not explicit:
+        slug = model.model_name.replace("/", "--")
+        object.__setattr__(miles, "ref_load", f"/checkpoints/torch_dist/{slug}-v31")
+    return explicit
+
+
+def _pin_trained_reference_step(
+    miles: MilesRecipe, checkpoint: Checkpoint | None
+) -> None:
+    """Pin ``ref_ckpt_step`` when a selected checkpoint iteration is the reference."""
+    ref_load = _effective_ref_load(miles)
+    if not ref_load or not _is_selected_megatron_parent(checkpoint, ref_load):
+        return
+    extra = dict(miles.extra_config or {})
+    if extra.get("ref_ckpt_step") is not None:
+        return
+    assert checkpoint is not None
+    step = parse_torch_dist_iteration(PurePosixPath(checkpoint.path).name)
+    if step is None:
+        return
+    extra["ref_ckpt_step"] = step
+    object.__setattr__(miles, "extra_config", extra)
+
+
+_CONVERSION_CONFIG_FILE = ".conversion_config.json"
+_CONVERSION_PARALLELISM_FLAGS = (
+    "--tensor-model-parallel-size",
+    "--pipeline-model-parallel-size",
+    "--expert-model-parallel-size",
+    "--expert-tensor-parallel-size",
+    "--decoder-first-pipeline-num-layers",
+    "--decoder-last-pipeline-num-layers",
+)
+
+
+def _build_conversion_config(
+    miles: MilesRecipe, model: ModelConfig
+) -> dict[str, object]:
+    num_nodes, nproc_per_node, extra_args = get_checkpoint_conversion_policy(
+        miles, model=model
+    )
+    return {
+        "num_nodes": num_nodes,
+        "nproc_per_node": nproc_per_node,
+        "extra_args": extra_args,
+        "model_name": model.model_name,
+        "miles_model_script": miles.miles_model_script,
+        "miles_model_name": miles.miles_model_name,
+    }
+
+
+def _without_parallelism(config: dict[str, object]) -> dict[str, object]:
+    rest = {
+        key: value
+        for key, value in config.items()
+        if key not in {"num_nodes", "nproc_per_node"}
+    }
+    if isinstance(rest.get("extra_args"), list):
+        rest["extra_args"] = [
+            arg
+            for arg in rest["extra_args"]
+            if not arg.startswith(_CONVERSION_PARALLELISM_FLAGS)
+        ]
+    return rest
+
+
+def _conversion_config_matches(
+    stored: dict[str, object], current: dict[str, object]
+) -> bool:
+    if stored == current:
+        return True
+    current_args = current.get("extra_args")
+    if not isinstance(current_args, list) or any(
+        arg.startswith("--mtp-num-layers ") and arg != "--mtp-num-layers 0"
+        for arg in current_args
+    ):
+        return False
+    return _without_parallelism(stored) == _without_parallelism(current)
+
+
+def _checkpoint_conversion_cache_status(
+    save_path: str, current_config: dict[str, object]
+) -> tuple[str, dict[str, object] | None]:
+    if not os.path.exists(save_path):
+        return "missing", None
+    if not has_torch_dist_checkpoint(
+        save_path, is_complete=is_complete_torch_dist_checkpoint_storage
+    ):
+        return "incomplete", None
+
+    config_path = os.path.join(save_path, _CONVERSION_CONFIG_FILE)
+    if not os.path.isfile(config_path):
+        return "stale", None
+    try:
+        with open(config_path) as f:
+            stored_config = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return "stale", None
+    if not _conversion_config_matches(stored_config, current_config):
+        return "stale", stored_config
+    return "hit", stored_config
+
+
 def _build_miles_base_image(
     recipe: MilesRecipe,
     caller_script: str | None = None,
@@ -198,6 +417,7 @@ def _build_miles_base_image(
                 "skipping checkpoint-save patch'; fi"
             ),
             *_REPORTING_PATCH_COMMANDS,
+            *_miles_source_patch_commands(recipe),
             f"echo {_PATCH_SUBSTEP_TIMING_B64} | base64 -d | python3",
         )
     )
@@ -230,6 +450,7 @@ def _build_miles_base_image(
             " local_miles checkout; transient router failures during rollout"
             " cleanup may crash the run'",
             *_REPORTING_PATCH_COMMANDS,
+            *_miles_source_patch_commands(recipe),
         )
 
     image = apply_source_overlays(image, recipe)
@@ -358,6 +579,7 @@ def apply_source_overlays(image: Image, miles: MilesRecipe) -> Image:
             " miles_git_ref checkout; transient router failures during rollout"
             " cleanup may crash the run'",
             *_REPORTING_PATCH_COMMANDS,
+            *_miles_source_patch_commands(miles),
             f"echo {_PATCH_SUBSTEP_TIMING_B64} | base64 -d | python3"
             " || echo 'WARNING: substep timing patch did not apply to the"
             " miles_git_ref checkout; substep timings will be missing'",
@@ -388,6 +610,8 @@ def build_miles_app(
     MilesRecipe._validate_datasets(dataset, eval_dataset, loss_type=miles.loss_type)
     if miles.loss_type == "sft_loss":
         dataset = _SftDataset(dataset)
+    _explicit_ref_load = _resolve_ref_load_defaults(miles, model)
+    _pin_trained_reference_step(miles, checkpoint)
     dataset_path = MilesRecipe._resolve_data_paths(dataset)
     eval_dataset_path = (
         MilesRecipe._resolve_data_paths(eval_dataset)
@@ -422,13 +646,17 @@ def build_miles_app(
         shared.create_training_volumes(
             checkpoint,
             volume_prefix=volume_prefix,
+            data_volume_name=miles.data_volume_name,
+            kernel_cache=miles.kernel_cache,
         )
     )
     all_volumes.update(harbor_volumes)
     hf_cache_volume = all_volumes[str(HF_CACHE_PATH)]
     data_volume = all_volumes[str(DATA_PATH)]
     checkpoints_volume = all_volumes[checkpoints_mount_path]
-    environment = _remap_kernel_cache_dirs(miles.environment, checkpoints_mount_path)
+    environment = _remap_kernel_cache_dirs(
+        shared.training_environment(miles), checkpoints_mount_path
+    )
     checkpoint_dir = compute_recipe_save_root(
         miles,
         recipe_default_save_root=str(CHECKPOINTS_PATH),
@@ -530,16 +758,28 @@ def build_miles_app(
         hf_cache_volume.reload()
         checkpoints_volume.reload()
 
-        save_path = str(miles.ref_load)
-        if has_torch_dist_checkpoint(
-            save_path, is_complete=is_complete_torch_dist_checkpoint_storage
+        save_path = _effective_ref_load(miles)
+        if _is_user_managed_reference(
+            save_path, explicit_ref_load=_explicit_ref_load, checkpoint=checkpoint
         ):
-            print(
-                f"Found existing torch_dist checkpoint at {save_path}; "
-                "skipping conversion."
+            ref_path = _validate_user_reference_checkpoint(
+                save_path,
+                checkpoint=checkpoint,
+                ref_ckpt_step=miles._escape_hatch_values().get("ref_ckpt_step"),
             )
+            print(f"Using user-provided reference checkpoint at {ref_path}.")
             flush_status_reporter(timeout_seconds=2.0)
             return None
+
+        current_config = _build_conversion_config(miles, model)
+        cache_status, stored_config = _checkpoint_conversion_cache_status(
+            save_path, current_config
+        )
+        if cache_status == "hit":
+            print(f"Using existing torch_dist checkpoint at {save_path}.")
+            flush_status_reporter(timeout_seconds=2.0)
+            return None
+        print(f"torch_dist checkpoint at {save_path} is {cache_status}.")
 
         holder = _acquire_convert_lock(
             training_run_id, checkpoints_volume_name, save_path
@@ -554,36 +794,15 @@ def build_miles_app(
             )
 
         try:
-            # Clear partial torch_dist writes from an earlier crash here — the
-            # single-container step that decides to convert — so the conversion cannot mix
-            # fresh shards with stale ones from a different parallelism. Only the
-            # ``iter_*``/``release`` directories the converter itself writes, plus the
-            # iteration tracker the resume scan prefers over them, are removed, and only
-            # those failing the completeness check: ``ref_load`` is user-settable
-            # and may hold a hand-placed checkpoint in a layout this predicate rejects.
-            if os.path.isdir(save_path):
-                stale = [
-                    name
-                    for name in sorted(os.listdir(save_path))
-                    if (name == "release" or name.startswith("iter_"))
-                    and os.path.isdir(os.path.join(save_path, name))
-                    and not is_complete_torch_dist_checkpoint_storage(
-                        os.path.join(save_path, name)
-                    )
-                ]
-                tracker = "latest_checkpointed_iteration.txt"
-                tracker_path = os.path.join(save_path, tracker)
-                has_tracker = stale and os.path.isfile(tracker_path)
-                if stale:
-                    print(
-                        f"Removing incomplete torch_dist checkpoint state at {save_path}: "
-                        + ", ".join([*stale, *([tracker] if has_tracker else [])])
-                    )
-                    for name in stale:
-                        shutil.rmtree(os.path.join(save_path, name), ignore_errors=True)
-                    if has_tracker:
-                        os.remove(tracker_path)
-                    checkpoints_volume.commit()
+            if cache_status == "stale" and stored_config is not None:
+                print(
+                    f"Checkpoint at {save_path} was built with different config:"
+                    f"\n  stored: {stored_config}\n  current: {current_config}"
+                )
+            if cache_status in {"stale", "incomplete"}:
+                print(f"Removing {cache_status} torch_dist checkpoint at {save_path}.")
+                shutil.rmtree(save_path, ignore_errors=True)
+                checkpoints_volume.commit()
 
             conversion_hf_checkpoint = (
                 getattr(miles, "megatron_conversion_hf_checkpoint", None)
@@ -625,7 +844,7 @@ def build_miles_app(
         framework_status_url: str = "",
         framework_status_token: str = "",
     ):
-        save_path = str(miles.ref_load)
+        save_path = _effective_ref_load(miles)
         num_nodes, nproc_per_node, extra_args = get_checkpoint_conversion_policy(
             miles, model=model
         )
@@ -694,6 +913,7 @@ def build_miles_app(
             f"Conversion layout: nodes={num_nodes}, nproc_per_node={nproc_per_node}, "
             f"node_rank={node_rank}"
         )
+        current_config = _build_conversion_config(miles, model)
         print(f"Running: bash -c {cmd!r}")
         if node_rank == 0:
             _refresh_convert_lock(training_run_id, checkpoints_volume_name, save_path)
@@ -709,6 +929,13 @@ def build_miles_app(
                 )
                 subprocess.run(["bash", "-c", cmd], check=True, env=env)
 
+                if node_rank == 0:
+                    config_path = os.path.join(save_path, _CONVERSION_CONFIG_FILE)
+                    try:
+                        with open(config_path, "w") as f:
+                            json.dump(current_config, f)
+                    except OSError as exc:
+                        print(f"WARNING: could not write conversion config: {exc}")
                 checkpoints_volume.commit()
 
                 if node_rank == 0:
@@ -895,11 +1122,16 @@ def build_miles_app(
 
             os.makedirs(save_root, exist_ok=True)
 
-            if miles.megatron_to_hf_mode == "bridge" and miles.ref_load:
-                _require_bridge_ref_load(miles.ref_load)
+            effective_ref_load = _effective_ref_load(miles)
+            if miles.megatron_to_hf_mode == "bridge" and effective_ref_load:
+                _require_bridge_ref_load(effective_ref_load)
 
             hf_ref: str | None = None
-            if model and miles.megatron_to_hf_mode == "bridge" and not miles.ref_load:
+            if (
+                model
+                and miles.megatron_to_hf_mode == "bridge"
+                and not effective_ref_load
+            ):
                 from huggingface_hub import snapshot_download
 
                 hf_ref = (

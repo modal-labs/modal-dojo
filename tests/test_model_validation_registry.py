@@ -37,7 +37,7 @@ def test_registry_covers_the_active_framework():
 
 @pytest.mark.parametrize(
     "name",
-    ["Moonlight-16B-A3B-Instruct-SFT"],
+    ["Qwen3.5-4B-SFT", "Moonlight-16B-A3B-Instruct-SFT"],
 )
 def test_sft_validation_entry_builds_sft_recipe(name):
     config = _ValidationConfig.find(name)
@@ -46,6 +46,7 @@ def test_sft_validation_entry_builds_sft_recipe(name):
         config.model_config(),
         step_count=1,
         loss_type=config.loss_type,
+        recipe_name=config.recipe_name,
     )
     assert recipe.loss_type == "sft_loss"
     assert dataset.hf_repo == "HuggingFaceH4/no_robots"
@@ -110,12 +111,16 @@ def test_unknown_model_names_are_rejected():
         ("Inkling-Small", "Inkling_Small_Recipe"),
         ("Inkling-Small-LoRA", "Inkling_Small_LoRA_Recipe"),
         ("Qwen3.6-35B-A3B", "Qwen3_6_35B_Recipe"),
+        ("Qwen3.8-27B", "Qwen3_8_27B_Recipe"),
+        ("Qwen3.8-27B-Miles-LoRA", "Qwen3_8_27B_Miles_LoRA_Recipe"),
     ],
 )
 def test_named_validation_resolves_expected_recipe(name, recipe_cls_name):
     """``check -m`` must pick the registry variant, not only the model default."""
     config = _ValidationConfig.find(name)
-    recipe, _ = build_recipe_and_dataset(config.framework, config.model_config(), 1)
+    recipe, _ = build_recipe_and_dataset(
+        config.framework, config.model_config(), 1, recipe_name=config.recipe_name
+    )
     assert type(recipe).__name__ == recipe_cls_name
 
 
@@ -131,6 +136,7 @@ def test_every_config_builds_a_recipe_on_its_declared_framework(config):
         config.model_config(),
         step_count=1,
         loss_type=config.loss_type,
+        recipe_name=config.recipe_name,
     )
     assert recipe is not None
     assert dataset is not None
@@ -201,7 +207,9 @@ def test_validation_dataset_unpickles_without_the_scripts_directory(config, tmp_
 
     from scripts.validate_model_configs import _ship_dataset_definition
 
-    _, dataset = build_recipe_and_dataset(config.framework, config.model_config(), 1)
+    _, dataset = build_recipe_and_dataset(
+        config.framework, config.model_config(), 1, recipe_name=config.recipe_name
+    )
 
     _ship_dataset_definition(dataset)
     payload = serialize(dataset)
@@ -239,14 +247,12 @@ def test_validation_dataset_unpickles_without_the_scripts_directory(config, tmp_
 def test_framework_harness_change_only_revalidates_that_framework():
     """A miles-only change re-runs only the miles set."""
     miles_models = {c.name for c in _ValidationConfig.select(Framework.MILES)}
-    miles_models = {c.name for c in _ValidationConfig.select(Framework.MILES)}
 
     miles_paths = FRAMEWORK_VALIDATION_HARNESS_PATHS["miles"]
     diff = _diff_touching(*(str(p.relative_to(REPO_ROOT)) for p in miles_paths))
     selected = set(affected_models(diff))
 
     assert selected == miles_models
-    assert not selected & (miles_models - miles_models)
 
 
 def test_shared_harness_change_revalidates_every_registered_model():

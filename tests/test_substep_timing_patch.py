@@ -18,19 +18,20 @@ from pathlib import Path
 import pytest
 
 TESTDATA = Path(__file__).parent / "testdata"
-FRAMEWORKS = Path(__file__).parents[1] / "modal_dojo" / "frameworks"
+PATCHER_PATH = (
+    Path(__file__).parents[1]
+    / "modal_dojo"
+    / "frameworks"
+    / "miles"
+    / "modal_helpers"
+    / "patches"
+    / "patch_substep_timing.py"
+)
 
 
-def patcher_path(framework: str) -> Path:
-    return (
-        FRAMEWORKS / framework / "modal_helpers" / "patches" / "patch_substep_timing.py"
-    )
-
-
-# framework, fixture, entrypoint, golden output, driver phases the loop records.
+# fixture, entrypoint, golden output, driver phases the loop records.
 DRIVERS = [
     (
-        "miles",
         "miles/train.py.status.output",
         "train.py",
         "miles/train.py.timing.output",
@@ -47,7 +48,6 @@ DRIVERS = [
         },
     ),
     (
-        "miles",
         "miles/train_async.py.status.output",
         "train_async.py",
         "miles/train_async.py.timing.output",
@@ -93,25 +93,21 @@ MILES_PACKAGE_TARGETS = [
     ),
 ]
 
-@pytest.fixture(scope="session")
-def patchers() -> dict[str, object]:
-    """Load each framework's patch script by path: they run standalone in the
-    image, and are deliberately not importable as part of the package."""
-    loaded = {}
-    for framework in ("miles",):
-        name = f"patch_substep_timing_{framework}"
-        spec = importlib.util.spec_from_file_location(name, patcher_path(framework))
-        assert spec and spec.loader
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module  # its dataclass resolves annotations here
-        spec.loader.exec_module(module)
-        loaded[framework] = module
-    return loaded
-
 
 @pytest.fixture(scope="session")
-def miles(patchers):
-    return patchers["miles"]
+def miles():
+    """Load the patch script by path: it runs standalone in the image and is
+    deliberately not importable as part of the package."""
+    spec = importlib.util.spec_from_file_location(
+        "patch_substep_timing_miles", PATCHER_PATH
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["patch_substep_timing_miles"] = (
+        module  # its dataclass resolves annotations here
+    )
+    spec.loader.exec_module(module)
+    return module
 
 
 def _patched(patcher, tmp_path, fixture: str, entrypoint: str) -> str:
@@ -121,13 +117,11 @@ def _patched(patcher, tmp_path, fixture: str, entrypoint: str) -> str:
     return work.read_text()
 
 
-@pytest.mark.parametrize(
-    "framework, fixture, entrypoint, golden, expected_phases", DRIVERS
-)
+@pytest.mark.parametrize("fixture, entrypoint, golden, expected_phases", DRIVERS)
 def test_patch_matches_golden(
-    patchers, tmp_path, request, framework, fixture, entrypoint, golden, expected_phases
+    miles, tmp_path, request, fixture, entrypoint, golden, expected_phases
 ):
-    patched = _patched(patchers[framework], tmp_path, fixture, entrypoint)
+    patched = _patched(miles, tmp_path, fixture, entrypoint)
     golden_path = TESTDATA / golden
 
     if request.config.getoption("--rewrite"):
@@ -144,10 +138,9 @@ def test_patch_matches_golden(
     compile(patched, entrypoint, "exec")
 
 
-@pytest.mark.parametrize("framework", ("miles",))
-def test_replace_once_rejects_mid_line_anchor(patchers, tmp_path, framework):
+def test_replace_once_rejects_mid_line_anchor(miles, tmp_path):
     with pytest.raises(RuntimeError, match="line boundary"):
-        patchers[framework].replace_once(
+        miles.replace_once(
             "prefix    anchor\n",
             "    anchor",
             "replacement",
@@ -181,15 +174,13 @@ def test_miles_package_patch_matches_golden(
     compile(patched, path, "exec")
 
 
-def test_a_conditional_phase_is_timed_inside_its_branch(patchers, tmp_path):
+def test_a_conditional_phase_is_timed_inside_its_branch(miles, tmp_path):
     """A skipped save must record nothing, not a 0s bar on every rollout.
 
     Its condition spans three lines, so the closing ``):`` sits at the ``if``'s
     own indent and must not be read as the start of another clause.
     """
-    patched = _patched(
-        patchers["miles"], tmp_path, "miles/train.py.status.output", "train.py"
-    )
+    patched = _patched(miles, tmp_path, "miles/train.py.status.output", "train.py")
     save = patched.split("if external_save or should_run_periodic_action(")[1]
     before_wrap = save.split("with _tg_rec.phase('checkpoint_save'):")[0]
     assert before_wrap.split("#")[0].rstrip().endswith("):")
@@ -205,14 +196,13 @@ def test_patching_twice_is_a_no_op(miles, tmp_path, capsys):
     assert "already patched" in capsys.readouterr().out
 
 
-def test_preamble_stays_below_future_imports(patchers):
+def test_preamble_stays_below_future_imports(miles):
     source = '"""module docs"""\nfrom __future__ import annotations\n\nvalue = 1\n'
-    for patcher in patchers.values():
-        patched = patcher._inject_preamble(source)
-        assert patched.index("from __future__ import annotations") < patched.index(
-            patcher.PREAMBLE_MARKER
-        )
-        compile(patched, "future_module.py", "exec")
+    patched = miles._inject_preamble(source)
+    assert patched.index("from __future__ import annotations") < patched.index(
+        miles.PREAMBLE_MARKER
+    )
+    compile(patched, "future_module.py", "exec")
 
 
 def test_a_moved_anchor_fails_the_build(miles, tmp_path):
@@ -279,11 +269,8 @@ def test_async_training_offloads_are_separate_from_train(miles, tmp_path):
     ) in patched
 
 
-@pytest.mark.parametrize("framework", ["miles"])
-def test_per_sample_generation_target_wraps_only_generation_branch(
-    patchers, tmp_path, framework
-):
-    patcher = patchers[framework]
+def test_per_sample_generation_target_wraps_only_generation_branch(miles, tmp_path):
+    patcher = miles
     target = next(
         target
         for target in patcher.PACKAGE_TARGETS

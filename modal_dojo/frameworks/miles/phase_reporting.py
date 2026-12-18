@@ -11,10 +11,7 @@ they reference must stay importable here. The implementation is split across:
   extraction from Samples (shared; miles' Sample is the same shape)
 - :mod:`.advantage_reporting` — torch/megatron advantage-distribution math
 
-Two
-differences: statuses come from :class:`MilesStatus`, and miles has no step
-timing at all — no ``step_event`` markers are emitted, and the dashboard skips
-step-time recording for miles runs entirely.
+Statuses come from :class:`MilesStatus`.
 """
 
 from __future__ import annotations

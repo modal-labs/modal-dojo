@@ -61,8 +61,8 @@ def _config(recipe, checkpoint_type: CheckpointType | None) -> TrainConfig:
 @pytest.mark.parametrize(
     "recipe",
     [
-        pytest.param(MilesRecipe(**_RECIPE_KW), id="miles"),
-        pytest.param(MilesRecipe(), id="miles"),
+        pytest.param(MilesRecipe(**_RECIPE_KW), id="miles-shaped"),
+        pytest.param(MilesRecipe(), id="miles-default"),
     ],
 )
 def test_megatron_resume_starts_new_run_from_weights(recipe) -> None:
@@ -97,8 +97,10 @@ def test_explicit_start_rollout_id_wins_over_resume_from_checkpoint_default() ->
 @pytest.mark.parametrize(
     "recipe",
     [
-        pytest.param(MilesRecipe(**_RECIPE_KW, load="/checkpoints/run"), id="miles"),
-        pytest.param(MilesRecipe(load="/checkpoints/run"), id="miles"),
+        pytest.param(
+            MilesRecipe(**_RECIPE_KW, load="/checkpoints/run"), id="miles-shaped"
+        ),
+        pytest.param(MilesRecipe(load="/checkpoints/run"), id="miles-default"),
     ],
 )
 def test_recipe_load_without_resume_from_checkpoint_continues_with_adam(recipe) -> None:
@@ -143,23 +145,19 @@ def test_hf_export_is_not_a_training_resume_checkpoint() -> None:
         config._prepare_recipe()
 
 
-def test_launchers_do_not_replace_model_path_with_checkpoint() -> None:
-    assert "model.model_path = checkpoint.path" not in inspect.getsource(
-        build_miles_app
-    )
+def test_launcher_does_not_replace_model_path_with_checkpoint() -> None:
     assert "model.model_path = checkpoint.path" not in inspect.getsource(
         build_miles_app
     )
 
 
-@pytest.mark.parametrize("recipe_cls", [MilesRecipe])
 @pytest.mark.parametrize("no_save_optim", [False, True])
 def test_internal_resume_uses_saved_optimizer_and_restores_recipe(
-    recipe_cls, no_save_optim
+    no_save_optim,
 ) -> None:
     from modal_dojo.common.launcher_helpers import resumed_recipe
 
-    recipe = recipe_cls(
+    recipe = MilesRecipe(
         num_rollout=10,
         load="/checkpoints/seed",
         start_rollout_id=0,
@@ -183,9 +181,8 @@ def test_internal_resume_uses_saved_optimizer_and_restores_recipe(
     assert recipe.no_load_optim is not no_save_optim
 
 
-@pytest.mark.parametrize("recipe_cls", [MilesRecipe])
-def test_internal_resume_after_epoch_save_under_num_epoch(recipe_cls) -> None:
-    recipe = recipe_cls(num_rollout=1, extra_config={"num_epoch": 3})
+def test_internal_resume_after_epoch_save_under_num_epoch() -> None:
+    recipe = MilesRecipe(num_rollout=1, extra_config={"num_epoch": 3})
     checkpoint = {
         "resume_from_iteration": 5,
         "resume_checkpoint_path": "/checkpoints/run/iter_0000005",
@@ -215,8 +212,8 @@ def test_miles_conversion_uses_wrapper_with_expected_environment() -> None:
 @pytest.mark.parametrize(
     "recipe",
     [
-        pytest.param(MilesRecipe(**_RECIPE_KW), id="miles"),
-        pytest.param(MilesRecipe(), id="miles"),
+        pytest.param(MilesRecipe(**_RECIPE_KW), id="miles-shaped"),
+        pytest.param(MilesRecipe(), id="miles-default"),
     ],
 )
 def test_auto_resume_drops_extra_config_start_rollout_id(recipe, tmp_path) -> None:

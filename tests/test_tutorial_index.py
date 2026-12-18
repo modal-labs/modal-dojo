@@ -306,7 +306,6 @@ def test_registered_presets_are_exported_and_sidebar_excluded() -> None:
     assert excluded.isdisjoint(labels)
     assert {
         "MilesRecipe",
-        "MilesRecipe",
         "ModelConfig",
         "HFModelConfiguration",
         "SglangRecipe",
@@ -388,7 +387,7 @@ def test_excluded_preset_pages_omit_attributes() -> None:
         assert entry.get("sidebar_excluded")
         page = generate_class_page(getattr(modal_dojo, name), entry, 0)
         assert "**Attributes**" not in page
-    for name in ("MilesRecipe", "MilesRecipe", "SglangRecipe"):
+    for name in ("MilesRecipe", "SglangRecipe"):
         entry = entries[name]
         assert not entry.get("sidebar_excluded")
         page = generate_class_page(getattr(modal_dojo, name), entry, 0)
