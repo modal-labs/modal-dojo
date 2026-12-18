@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import posixpath
+import re
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -32,6 +33,9 @@ _CONVERT_COMPLETE_MARKER = checkpoint_convert.CONVERT_COMPLETE_MARKER
 _HF_CACHE_VOLUME_NAME = "huggingface-cache"
 # Miles native-LoRA saves write rank shards to ``iter_*/<this>``.
 _LORA_ADAPTER_DIR = "adapter"
+# The directory a committed ``adapter`` symlink points to; Miles's retired and staging entries
+# carry a suffix after the commit ID.
+_COMMITTED_ADAPTER_DIR = re.compile(rf"\.{_LORA_ADAPTER_DIR}\.[0-9a-f]{{16}}")
 
 
 class CheckpointType(Enum):
@@ -179,6 +183,24 @@ def _is_committed_peft_adapter(
     )
 
 
+def _is_committed_adapter_dir(
+    children: set[str], committed: bool, sizes_on_disk: dict[str, int]
+) -> bool:
+    """Whether an ``iter_*`` directory holds a committed Miles adapter directory with no PEFT
+    export: Miles writes none for an adapter with no plain PEFT form, such as canonical LoRA on
+    Qwen3.5's GatedDeltaNet input projections."""
+    if not committed:
+        return False
+    return any(
+        sizes_on_disk.get(
+            f"{child}/{checkpoint_convert.ADAPTER_DIR_PARAMETRIZATION}", 0
+        )
+        > 0
+        for child in children
+        if _COMMITTED_ADAPTER_DIR.fullmatch(child)
+    )
+
+
 def _list_checkpoints(
     checkpoint_dir: str,
     checkpoints_volume_name: str,
@@ -260,6 +282,13 @@ def _list_checkpoints(
             # Its symlink marks the save complete, and Miles writes no tracker for it.
             checkpoint_type = CheckpointType.peft
             path = posixpath.join(checkpoint_dir, name, _LORA_ADAPTER_DIR)
+        elif _is_committed_adapter_dir(
+            children, name in committed_adapters, file_sizes.get(name, {})
+        ):
+            # No PEFT export: convert_native_lora_checkpoint_to_peft writes the adapter SGLang
+            # serves from its adapter state.
+            checkpoint_type = CheckpointType.lora
+            path = posixpath.join(checkpoint_dir, name, _LORA_ADAPTER_DIR)
         elif (
             tracker_iteration is None
             or iteration is None
@@ -317,6 +346,19 @@ def _conversion_gpu_spec(
     return f"{gpu}:{n_gpu}" if n_gpu > 1 else str(gpu)
 
 
+def _miles_run_image(training_run_id: str) -> modal.Image | None:
+    """The image a Miles training run trained on, if it recorded one."""
+    if not training_run_id:
+        return None
+    try:
+        run = TrainingRun.from_id(training_run_id)
+    except KeyError:
+        return None
+    if run.framework is not Framework.MILES or not run.image_id:
+        return None
+    return modal.Image.from_id(run.image_id)
+
+
 def _converter(checkpoint: Checkpoint) -> tuple[modal.Image, str]:
     """The image and framework to convert ``checkpoint`` with.
 
@@ -325,14 +367,8 @@ def _converter(checkpoint: Checkpoint) -> tuple[modal.Image, str]:
     """
     from modal_dojo.frameworks.slime.launcher import _build_slime_base_image
 
-    run = None
-    if run_id := getattr(checkpoint, "training_run_id", ""):
-        try:
-            run = TrainingRun.from_id(run_id)
-        except KeyError:
-            pass
-    if run is not None and run.framework is Framework.MILES and run.image_id:
-        image = modal.Image.from_id(run.image_id)
+    image = _miles_run_image(getattr(checkpoint, "training_run_id", ""))
+    if image is not None:
         return image.add_local_python_source("modal_dojo", copy=True), "miles"
     image = _build_slime_base_image()
     return image.add_local_python_source("modal_dojo", copy=True), "slime"
@@ -442,11 +478,15 @@ def convert_native_lora_checkpoint_to_peft(
     model: ModelConfig,
     checkpoints_volume_name: str,
     checkpoints_mount_path: str = _CHECKPOINTS_MOUNT_FALLBACK,
+    *,
+    training_run_id: str = "",
 ) -> str:
     """Convert a Miles native-LoRA ``iter_*/adapter`` directory to a PEFT adapter at ``<adapter_path>_hf``.
 
-    A finished conversion is reused: the converter writes a completion marker
-    last, and a later call that finds it returns without converting again.
+    An adapter directory, the format Miles saves now, converts on the image of the run that saved
+    it (``training_run_id``), with Miles's own reader; a legacy one of per-rank shards converts
+    with Dojo's converter. A finished conversion is reused: the converter writes a completion
+    marker last, and a later call that finds it returns without converting again.
     """
     adapter_path = adapter_path.rstrip("/")
     output_path = f"{adapter_path}_hf"
@@ -478,17 +518,16 @@ def convert_native_lora_checkpoint_to_peft(
     spec = importlib.util.find_spec(
         "modal_dojo.frameworks.miles.modal_helpers.convert_native_lora_to_peft"
     )
-    image = (
+    image = _miles_run_image(training_run_id) or (
         modal.Image.debian_slim(python_version="3.12")
         .uv_pip_install(
             "torch==2.13.0", index_url="https://download.pytorch.org/whl/cpu"
         )
         .uv_pip_install("numpy==2.5.0", "safetensors==0.8.0", "huggingface-hub==1.21.0")
-        .add_local_file(
-            spec.origin, checkpoint_convert.NATIVE_LORA_CONVERTER_PATH, copy=True
-        )
-        .add_local_python_source("modal_dojo", copy=True)
     )
+    image = image.add_local_file(
+        spec.origin, checkpoint_convert.NATIVE_LORA_CONVERTER_PATH, copy=True
+    ).add_local_python_source("modal_dojo", copy=True)
     conversion_app = modal.App("training-gym-native-lora-convert")
 
     convert_native_lora_to_peft = conversion_app.function(
@@ -499,6 +538,9 @@ def convert_native_lora_checkpoint_to_peft(
         },
         secrets=hf_secrets(),
         include_source=False,
+        # Miles's reader holds the whole adapter in fp32: Inkling-Small's is 24 GB.
+        memory=64 * 1024,
+        timeout=60 * 60,
         name="convert_native_lora_to_peft",
     )(checkpoint_convert.convert_native_lora_to_peft)
 
