@@ -96,7 +96,12 @@ def test_budget_is_not_a_framework_flag():
 
 @pytest.mark.parametrize(
     "name",
-    ["slime_train", "slime_train_async", "miles_train", "miles_train_async"],
+    [
+        "slime_train",
+        "slime_train_async",
+        "miles_disposer_train",
+        "miles_disposer_train_async",
+    ],
 )
 def test_patch_applies_to_each_framework_loop(name):
     src = (TESTDATA / f"{name}.py.input").read_text()

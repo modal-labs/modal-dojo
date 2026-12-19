@@ -47,7 +47,12 @@ def fake_store(monkeypatch):
 
 @pytest.mark.parametrize(
     "name",
-    ["slime_train", "slime_train_async", "miles_train", "miles_train_async"],
+    [
+        "slime_train",
+        "slime_train_async",
+        "miles_disposer_train",
+        "miles_disposer_train_async",
+    ],
 )
 def test_control_patch_passes_the_budget_decision_to_the_controller(name):
     src = (TESTDATA / f"{name}.py.input").read_text()

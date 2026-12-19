@@ -2,8 +2,8 @@
 
 This build-time script uses the AST to identify the loop and native save block.
 It runs after source overlays, reporting patches, and the budget patch. Two
-cleanup layouts are supported: explicit ``dispose`` calls after the loop (slime,
-older Miles) and Miles' ``Disposer``, which cleans up after ``train`` returns.
+cleanup layouts are supported: slime's ``rollout_manager.dispose`` after the
+loop and Miles' ``Disposer``, which cleans up after ``train`` returns.
 An unknown loop/save/cleanup layout is left unpatched with a build-log warning:
 its trainer never registers, so ``set-steps`` reports that the run does not
 support dynamic stopping and the launcher does not wait for an acknowledgment.
@@ -132,17 +132,8 @@ def patch_source(source: str) -> str:
     # Only integrate entrypoints with a known coordinated cleanup path.
     disposer = _uses_disposer(train)
     cleanup = train.body[train.body.index(loop) + 1 :]
-    cleanup_paths = (
-        ("rollout_manager.dispose.remote()",),
-        (
-            "rollout_executor.dispose.remote()",
-            "inference_controller.dispose()",
-            "actor_model.dispose()",
-        ),
-    )
     if not disposer and not any(
-        all(any(_contains(n, call) for n in cleanup) for call in path)
-        for path in cleanup_paths
+        _contains(n, "rollout_manager.dispose.remote()") for n in cleanup
     ):
         raise ValueError(
             "Unsupported rollout cleanup; dynamic stopping cannot be installed safely"
