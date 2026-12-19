@@ -309,7 +309,6 @@ DISPOSER = [
     "miles_disposer_train",
     "miles_disposer_train_async",
     "miles_disposer_beam_train_async",
-    "miles_disposer_inkling_train_async",
 ]
 DISPOSER_ASYNC = DISPOSER[1:]
 
