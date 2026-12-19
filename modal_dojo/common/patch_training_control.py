@@ -1,9 +1,11 @@
 """Install shared cooperative stopping in Slime/Miles training entrypoints.
 
 This build-time script uses the AST to identify the loop and native save block.
-It runs after source overlays, reporting patches, and the budget patch. Unknown
-loop/save layouts fail the build instead of advertising a stop capability that
-does nothing.
+It runs after source overlays, reporting patches, and the budget patch. An
+unknown loop/save/cleanup layout (for example Miles' Disposer-based entrypoints)
+is left unpatched with a build-log warning: its trainer never registers, so
+``set-steps`` reports that the run does not support dynamic stopping and the
+launcher does not wait for an acknowledgment.
 
 With a Budget, the budget patch's per-rollout decision is passed to the
 controller, so one controller decides every early stop: a spent Budget starts no
@@ -238,8 +240,19 @@ def patch_source(source: str) -> str:
     return patched
 
 
-def patch_file(path: Path) -> None:
-    path.write_text(patch_source(path.read_text()))
+def patch_file(path: Path) -> bool:
+    """Patch ``path`` in place; leave an unsupported entrypoint untouched."""
+    try:
+        patched = patch_source(path.read_text())
+    except ValueError as exc:
+        print(
+            f"WARNING: dynamic stopping is unavailable for {path}: {exc}. "
+            "Training runs normally; set-steps will reject this run.",
+            flush=True,
+        )
+        return False
+    path.write_text(patched)
+    return True
 
 
 if __name__ == "__main__":

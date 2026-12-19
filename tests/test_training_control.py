@@ -297,3 +297,111 @@ def test_final_acknowledgment_retries_transient_publish_errors(monkeypatch):
     events, state = _run_slime(monkeypatch, "slime_train", num_rollout=2)
     assert state.phase == "completed"
     assert events[-1] == ("dispose",)
+
+
+UNSUPPORTED_ENTRYPOINT = """\
+async def train(startup_info, *, disposer):
+    for rollout_id in range(args.start_rollout_id, args.num_rollout):
+        await checkpointer.after_train(rollout_id)
+"""
+
+
+def test_unsupported_entrypoint_is_left_unpatched(tmp_path, capsys):
+    from modal_dojo.common.patch_training_control import patch_file
+
+    unsupported = tmp_path / "train_async.py"
+    unsupported.write_text(UNSUPPORTED_ENTRYPOINT)
+    assert patch_file(unsupported) is False
+    assert unsupported.read_text() == UNSUPPORTED_ENTRYPOINT
+    assert "dynamic stopping is unavailable" in capsys.readouterr().out
+
+    supported = tmp_path / "train.py"
+    supported.write_text((TESTDATA / "slime_train.py.input").read_text())
+    assert patch_file(supported) is True
+    assert "_dojo_control" in supported.read_text()
+
+
+def _complete(run):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from modal_dojo.common.launcher_helpers import complete_training_run
+
+    return asyncio.run(
+        complete_training_run(
+            run,
+            checkpoints_volume=Mock(commit=Mock(aio=AsyncMock())),
+            app_name="test",
+            model={"model_name": "Qwen/Qwen3-0.6B", "model_path": None},
+            group_id=None,
+        )
+    )
+
+
+def _controlled_run():
+    from modal_dojo.common import run as run_mod
+    from modal_dojo.common.framework import Framework
+
+    run = run_mod.TrainingRun(
+        training_run_id=RUN_ID,
+        framework=Framework.MILES,
+        config={"metrics": {"provider": "wandb", "project": "t", "run_id": "m"}},
+    )
+    run_mod.set_checkpoint_location(
+        run,
+        checkpoint_dir="/checkpoints/run",
+        checkpoints_volume_name="outputs",
+        checkpoints_mount_path="/checkpoints",
+    )
+    run.metadata = {**run.metadata, "run_control_attempt": "attempt-1"}
+    return run
+
+
+def test_unregistered_trainer_completes_without_an_acknowledgment(fake_volume):
+    run = _controlled_run()
+    _complete(run)
+    assert run.status.value == "completed"
+    assert "run_control" not in run.metadata
+
+
+def test_registered_trainer_must_acknowledge_its_attempt(fake_volume):
+    FakeStore.states[RUN_ID] = run_control.ControlState(
+        attempt_id="attempt-0", phase="completed", original_steps=4
+    )
+    with pytest.raises(RuntimeError, match="acknowledgment"):
+        _complete(_controlled_run())
+
+
+def test_budget_spent_in_critic_only_steps_fails_without_an_actor_checkpoint(
+    monkeypatch,
+):
+    _clock(monkeypatch, [0.0, 30.0])  # rollout 1 spends the budget
+    with pytest.raises(RuntimeError, match="actor was never trained"):
+        _run_slime(
+            monkeypatch,
+            "slime_train",
+            num_rollout=budget_mod.UNBOUNDED_ROLLOUTS,
+            budget=Budget(max_hours=0.005),
+            use_critic=True,
+            num_critic_only_steps=3,
+        )
+    state = FakeStore.states[RUN_ID]
+    assert state.phase == "failed"
+    assert state.stop_reason == "budget"
+    assert state.completed_steps == 2
+    assert state.checkpoint_path is None
+
+
+def test_rollout_budget_within_critic_only_steps_is_rejected_at_launch():
+    from modal_dojo.common.errors import DojoConfigError
+
+    recipe = SimpleNamespace(
+        budget=Budget(max_rollouts=3),
+        num_rollout=3,
+        use_critic=True,
+        extra_config={"num_critic_only_steps": 3},
+    )
+    with pytest.raises(DojoConfigError, match="critic-only"):
+        budget_mod.validate_recipe_budget(recipe)
+    recipe.budget, recipe.num_rollout = Budget(max_rollouts=4), 4
+    budget_mod.validate_recipe_budget(recipe)

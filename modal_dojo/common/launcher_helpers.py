@@ -653,15 +653,18 @@ async def complete_training_run(
         control = await asyncio.to_thread(
             ControlStore(run_record.training_run_id).state
         )
-        if (
-            control is None
-            or control.attempt_id != control_attempt
-            or control.phase not in {"completed", "stopped"}
-        ):
-            raise RuntimeError(
-                "Training exited without a matching run-control completion acknowledgment."
-            )
-        run_record.metadata["run_control"] = control.model_dump(mode="json")
+        # No state: the entrypoint was left unpatched, so its trainer never
+        # registered dynamic stopping and there is nothing to acknowledge.
+        if control is not None:
+            if control.attempt_id != control_attempt or control.phase not in {
+                "completed",
+                "stopped",
+            }:
+                raise RuntimeError(
+                    "Training exited without a matching run-control completion "
+                    "acknowledgment."
+                )
+            run_record.metadata["run_control"] = control.model_dump(mode="json")
     payload = train_result_payload(
         app_name=app_name,
         framework=run_record.framework,

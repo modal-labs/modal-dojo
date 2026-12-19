@@ -135,7 +135,9 @@ def request_stop(run_id: str, step: int) -> StopRequest:
     if state is None:
         raise ValueError(
             "This run has not registered dynamic stopping. Wait for the training "
-            "driver to start; runs launched with older Dojo versions are unsupported."
+            "driver to start. Runs launched with older Dojo versions, or whose "
+            "framework entrypoint the stop patch does not support (see the image "
+            "build log), cannot change their step count."
         )
     if state.version not in {1, CONTROL_VERSION}:
         raise ValueError("This run uses an incompatible run-control version.")
@@ -317,11 +319,19 @@ class TrainingController:
     ) -> None:
         await asyncio.to_thread(self.check, completed_steps, budget_final=budget_final)
 
+    @property
+    def _before_actor_trains(self) -> bool:
+        """Whether training ended inside the critic-only steps."""
+        return self.state.completed_steps < self.state.min_steps
+
     def checkpoint_saved(self, *, path: str | None = None) -> None:
         if not self.stopping:
             raise RuntimeError("Checkpoint acknowledgment without a stop decision.")
         self.state.phase = "checkpointed"
-        self.state.checkpoint_path = path or self.args.save
+        # Only a Budget can end training this early (requests are bounded by
+        # min_steps); the save then holds the critic, not a trained actor.
+        if not self._before_actor_trains:
+            self.state.checkpoint_path = path or self.args.save
         self._publish_progress()
 
     async def checkpoint_saved_async(self) -> None:
@@ -330,6 +340,14 @@ class TrainingController:
     def finish(self) -> None:
         if self.stopping and self.state.phase not in {"checkpointed", "stopped"}:
             raise RuntimeError("Training stopped without completing its checkpoint.")
+        if self.state.stop_reason == "budget" and self._before_actor_trains:
+            self.state.phase = "failed"
+            self._publish_required()
+            raise RuntimeError(
+                f"The Budget ran out after step {self.state.completed_steps}, "
+                f"during the first {self.state.min_steps - 1} critic-only steps; "
+                "the actor was never trained, so there is no actor checkpoint."
+            )
         # A Budget is a planned limit: those runs complete, as they did before.
         self.state.phase = (
             "stopped" if self.state.stop_reason == "request" else "completed"
