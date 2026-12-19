@@ -697,3 +697,84 @@ def test_run_list_renders_schema_columns():
     ):
         assert heading in result.stdout
     assert "ap-test123" not in result.stdout
+
+
+class FakeControlRun:
+    """A run whose trainer acknowledges a target after ``polls`` reads."""
+
+    def __init__(self, *, polls: int, phase: str = "running", stop_reason=None):
+        from modal_dojo.common.run_control import ControlState
+
+        self.request = None
+        self.polls = polls
+        self.state = ControlState(
+            attempt_id="a", phase=phase, original_steps=8, completed_steps=3
+        )
+        self.stop_reason = stop_reason
+
+    def set_steps(self, steps):
+        from modal_dojo.common.run_control import StopRequest
+
+        self.request = StopRequest(stop_step=steps)
+        return self.request
+
+    def control_status(self):
+        from modal_dojo.common.run_control import RunControlStatus
+
+        self.polls -= 1
+        observed = self.state
+        if self.polls <= 0:
+            observed = observed.model_copy(
+                update={"request": self.request, "stop_reason": self.stop_reason}
+            )
+        return RunControlStatus(requested=self.request, observed=observed)
+
+
+def _invoke_set_steps(monkeypatch, run, *args):
+    monkeypatch.setattr(run_module, "_control_run", lambda run_id: run)
+    monkeypatch.setattr(run_module, "_ACK_POLL_SECONDS", 0.0)
+    return CliRunner().invoke(
+        cli_module.entrypoint_cli,
+        ["run", "set-steps", "run-1", "--at-step", "5", *args],
+    )
+
+
+def test_set_steps_without_wait_reports_only_a_submission(monkeypatch):
+    run = FakeControlRun(polls=1)
+    result = _invoke_set_steps(monkeypatch, run, "--json")
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["status"] == "submitted"
+    assert payload["stop_step"] == 5
+    assert run.polls == 1  # never read the acknowledgment
+
+
+def test_set_steps_wait_reports_the_trainer_acknowledgment(monkeypatch):
+    run = FakeControlRun(polls=3)
+    result = _invoke_set_steps(monkeypatch, run, "--wait", "--json")
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["status"] == "acknowledged"
+    assert payload["completed_steps"] == 3
+    assert run.polls == 0
+
+
+def test_set_steps_wait_times_out_while_pending(monkeypatch):
+    run = FakeControlRun(polls=1_000)
+    result = _invoke_set_steps(monkeypatch, run, "--wait", "--timeout", "0")
+    assert result.exit_code == 5
+    assert "has not acknowledged final step 5" in result.output
+
+
+def test_set_steps_wait_reports_a_target_the_budget_preempted(monkeypatch):
+    run = FakeControlRun(polls=1, phase="completed", stop_reason="budget")
+    result = _invoke_set_steps(monkeypatch, run, "--wait")
+    assert result.exit_code == 1
+    assert "Budget ended training first" in result.output
+
+
+def test_set_steps_wait_reports_a_failed_run_as_not_applied(monkeypatch):
+    run = FakeControlRun(polls=1, phase="failed")
+    result = _invoke_set_steps(monkeypatch, run, "--wait")
+    assert result.exit_code == 1
+    assert "the run failed before reaching it" in result.output
