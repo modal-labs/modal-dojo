@@ -1,11 +1,12 @@
 """Install shared cooperative stopping in Slime/Miles training entrypoints.
 
 This build-time script uses the AST to identify the loop and native save block.
-It runs after source overlays, reporting patches, and the budget patch. An
-unknown loop/save/cleanup layout (for example Miles' Disposer-based entrypoints)
-is left unpatched with a build-log warning: its trainer never registers, so
-``set-steps`` reports that the run does not support dynamic stopping and the
-launcher does not wait for an acknowledgment.
+It runs after source overlays, reporting patches, and the budget patch. Two
+cleanup layouts are supported: explicit ``dispose`` calls after the loop (slime,
+older Miles) and Miles' ``Disposer``, which cleans up after ``train`` returns.
+An unknown loop/save/cleanup layout is left unpatched with a build-log warning:
+its trainer never registers, so ``set-steps`` reports that the run does not
+support dynamic stopping and the launcher does not wait for an acknowledgment.
 
 With a Budget, the budget patch's per-rollout decision is passed to the
 controller, so one controller decides every early stop: a spent Budget starts no
@@ -24,6 +25,7 @@ MARKER = "PATCHED_MODAL_DOJO_TRAINING_CONTROL_V2"
 # budget_stop_patch.MARKER; this script runs standalone, without modal_dojo.
 BUDGET_MARKER = "PATCHED_MODAL_DOJO_BUDGET_STOP"
 BUDGET_DECISION = "_md_final = _md_budget_final(args, rollout_id)"
+_BUDGET_SCAFFOLDING = {"_md_final = False", "if _md_final:\n    break"}
 
 
 def _statements(source: str) -> list[ast.stmt]:
@@ -43,13 +45,50 @@ def _contains(node: ast.AST, expression: str) -> bool:
     return any(ast.dump(child) == expected for child in ast.walk(node))
 
 
-def _save_scopes(body: list[ast.stmt]):
-    """Find the save block through timing contexts, preserving their exits."""
+def _save_scopes(body: list[ast.stmt], due: set[str]):
+    """Find the save block through timing contexts, preserving their exits.
+
+    ``due`` names variables the loop assigns from the save schedule
+    (``scheduled_save_due = should_run_periodic_action(..., args.save_interval, ...)``).
+    """
     for node in body:
-        if isinstance(node, ast.If) and _contains(node.test, "args.save_interval"):
+        if isinstance(node, ast.If) and (
+            _contains(node.test, "args.save_interval")
+            or any(isinstance(n, ast.Name) and n.id in due for n in ast.walk(node.test))
+        ):
             yield body, node
         elif isinstance(node, (ast.With, ast.AsyncWith)):
-            yield from _save_scopes(node.body)
+            yield from _save_scopes(node.body, due)
+
+
+def _assigns(node: ast.AST, name: str) -> bool:
+    return isinstance(node, ast.Assign) and any(
+        isinstance(t, ast.Name) and t.id == name for t in node.targets
+    )
+
+
+def _unwrap(body: list[ast.stmt]) -> list[ast.stmt]:
+    """The statements inside timing contexts that wrap a whole block.
+
+    The budget patch's ``_md_final`` reset and break sit beside the context.
+    """
+    while True:
+        rest = [n for n in body if ast.unparse(n) not in _BUDGET_SCAFFOLDING]
+        if len(rest) != 1 or not isinstance(rest[0], (ast.With, ast.AsyncWith)):
+            return body
+        body = rest[0].body
+
+
+def _uses_disposer(train: ast.AsyncFunctionDef | ast.FunctionDef) -> bool:
+    """Whether a Disposer owns rollout cleanup once ``train`` returns."""
+    if "disposer" not in {a.arg for a in train.args.kwonlyargs}:
+        return False
+    return any(
+        isinstance(n, ast.Call)
+        and ast.unparse(n.func) == "disposer.add"
+        and any(ast.unparse(a) == "rollout_executor" for a in n.args)
+        for n in ast.walk(train)
+    )
 
 
 def patch_source(source: str) -> str:
@@ -79,11 +118,19 @@ def patch_source(source: str) -> str:
     if len(loops) != 1:
         raise ValueError("Unsupported training loop: expected the bounded rollout loop")
     loop = loops[0]
-    saves = list(_save_scopes(loop.body))
+    due = {
+        t.id
+        for n in _unwrap(loop.body)
+        if isinstance(n, ast.Assign) and _contains(n.value, "args.save_interval")
+        for t in n.targets
+        if isinstance(t, ast.Name)
+    }
+    saves = list(_save_scopes(loop.body, due))
     if len(saves) != 1:
         raise ValueError("Expected one native checkpoint boundary")
     save_body, save = saves[0]
-    # Only integrate entrypoints with the known coordinated cleanup path.
+    # Only integrate entrypoints with a known coordinated cleanup path.
+    disposer = _uses_disposer(train)
     cleanup = train.body[train.body.index(loop) + 1 :]
     cleanup_paths = (
         ("rollout_manager.dispose.remote()",),
@@ -93,7 +140,7 @@ def patch_source(source: str) -> str:
             "actor_model.dispose()",
         ),
     )
-    if not any(
+    if not disposer and not any(
         all(any(_contains(n, call) for n in cleanup) for call in path)
         for path in cleanup_paths
     ):
@@ -119,11 +166,15 @@ def patch_source(source: str) -> str:
         )
     )
     loop_index = train.body.index(loop)
-    prefetch = train.body[loop_index - 1] if loop_index else None
-    has_prefetch = isinstance(prefetch, ast.Assign) and any(
-        isinstance(target, ast.Name) and target.id == "rollout_data_next_future"
-        for target in prefetch.targets
-    )
+    # The first generation may close a timing context around the setup.
+    prefetch_body, prefetch_index = train.body, loop_index - 1
+    while prefetch_index >= 0 and isinstance(
+        prefetch_body[prefetch_index], (ast.With, ast.AsyncWith)
+    ):
+        prefetch_body = prefetch_body[prefetch_index].body
+        prefetch_index = len(prefetch_body) - 1
+    prefetch = prefetch_body[prefetch_index] if prefetch_index >= 0 else None
+    has_prefetch = _assigns(prefetch, "rollout_data_next_future")
     if has_prefetch:
         # Do not start speculative work when resuming an already-reached target.
         prefetch.value = ast.IfExp(
@@ -133,8 +184,13 @@ def patch_source(source: str) -> str:
         )
     elif any(_contains(n, "rollout_data_next_future") for n in loop.body):
         raise ValueError("Unsupported asynchronous prefetch layout")
-    insertion = loop_index - int(has_prefetch)
-    train.body[insertion:insertion] = _statements(init)
+    late_generation = None
+    if disposer:
+        late_generation = _install_disposer_lookahead(loop, has_prefetch)
+    if has_prefetch:
+        prefetch_body[prefetch_index:prefetch_index] = _statements(init)
+    else:
+        train.body[loop_index:loop_index] = _statements(init)
     loop.iter = ast.parse(
         "_dojo_control.iterations(args.start_rollout_id)", mode="eval"
     ).body
@@ -186,7 +242,16 @@ def patch_source(source: str) -> str:
     boundary = call(
         "check", "rollout_id + 1" + (", budget_final=_md_final" if budget else "")
     )
-    if has_prefetch:
+    if has_prefetch and disposer:
+        # Prefetch is gated by the acknowledged target (see
+        # _install_disposer_lookahead), so only drain here: starting generation
+        # before the save would break the layout's deferrals around saves,
+        # weight updates and colocated pauses.
+        boundary += (
+            "\nif _dojo_control.stopping and rollout_data_next_future is not None:"
+            "\n    await rollout_data_next_future\n    rollout_data_next_future = None"
+        )
+    elif has_prefetch:
         next_rollouts = [
             node
             for node in ast.walk(loop)
@@ -233,11 +298,80 @@ def patch_source(source: str) -> str:
         + call("checkpoint_saved")
         + "\n    if _dojo_control.exit_after_save:\n        break"
     )
+    if late_generation is not None:
+        # An extension acknowledged at the old final step's boundary, after
+        # has_next_rollout ruled out prefetch: generate the newly admitted
+        # rollout once this step's deferred work is done. A future left from
+        # the top of this step has already been consumed.
+        body = _unwrap(loop.body)
+        tail = len(body)
+        if _contains(body[-1], "args.debug_exit_after_rollout"):
+            tail -= 1
+        body[tail:tail] = _statements(
+            "if (not has_next_rollout and rollout_id + 1 < _dojo_control.target_steps"
+            " and not _dojo_control.finished and (rollout_data_next_future is None"
+            " or rollout_data_next_future is _dojo_consumed)):\n    "
+            + ast.unparse(late_generation)
+        )
+        body[0:0] = _statements("_dojo_consumed = rollout_data_next_future")
+    # With a Disposer, rollout cleanup runs after train returns; its failure
+    # still fails the trainer process, so the launcher records no success.
     train.body.extend(_statements(call("finish")))
     ast.fix_missing_locations(tree)
     patched = f"# {MARKER}\n" + ast.unparse(tree) + "\n"
     compile(patched, "<training-control>", "exec")
     return patched
+
+
+def _install_disposer_lookahead(loop: ast.For, has_prefetch: bool) -> ast.Assign | None:
+    """Gate a Disposer loop's look-ahead on the acknowledged target.
+
+    Every ``rollout_id + 1 < args.num_rollout`` (prefetch, colocated restart,
+    the next rollout's weight sync) reads the current target, and no new
+    generation starts once the controller finishes (a Budget stop continues
+    its rollout). Returns the prefetch assignment for late extensions, or None
+    for the synchronous loop.
+    """
+    more = ast.parse(
+        "rollout_id + 1 < _dojo_control.target_steps and not _dojo_control.finished",
+        mode="eval",
+    ).body
+
+    class Lookahead(ast.NodeTransformer):
+        def visit_Compare(self, node):
+            if ast.unparse(node) == "rollout_id + 1 < args.num_rollout":
+                return copy.deepcopy(more)
+            return self.generic_visit(node)
+
+    Lookahead().visit(loop)
+    if not has_prefetch:
+        if any(_contains(n, "rollout_data_next_future") for n in loop.body):
+            raise ValueError("Unsupported asynchronous prefetch layout")
+        return None
+    if not any(
+        _assigns(n, "has_next_rollout") and ast.unparse(n.value) == ast.unparse(more)
+        for n in _unwrap(loop.body)
+    ):
+        raise ValueError("Unsupported asynchronous prefetch boundary")
+    generations = [
+        n
+        for n in ast.walk(loop)
+        if _assigns(n, "rollout_data_next_future")
+        and not (isinstance(n.value, ast.Constant) and n.value.value is None)
+    ]
+    if not generations or any(
+        "prepare_and_generate(rollout_id + 1)" not in ast.unparse(n.value)
+        for n in generations
+    ):
+        raise ValueError("Unsupported asynchronous prefetch assignment")
+    generation = copy.deepcopy(generations[0])
+    for node in generations:
+        node.value = ast.IfExp(
+            test=ast.parse("_dojo_control.finished", mode="eval").body,
+            body=ast.Constant(None),
+            orelse=node.value,
+        )
+    return generation
 
 
 def patch_file(path: Path) -> bool:

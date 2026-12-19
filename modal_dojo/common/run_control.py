@@ -176,8 +176,10 @@ class TrainingController:
     stop then leaves the loop at once (``exit_after_save``). A spent Budget,
     reported by the budget patch, finishes its rollout as before (weight sync
     and final eval) but through this controller, so it starts no speculative
-    generation and drains any in flight. ``finish`` is called only after
-    native rollout cleanup succeeds. The recipe/LR horizon is never changed.
+    generation and drains any in flight. ``finish`` is called after native
+    rollout cleanup succeeds or, for a Miles ``Disposer``, just before it runs;
+    a cleanup failure still fails the trainer, so the launcher records no
+    success. The recipe/LR horizon is never changed.
     A resumed run already at its target uses its loaded checkpoint and
     executes no additional training update.
     """

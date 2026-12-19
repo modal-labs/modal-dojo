@@ -169,7 +169,8 @@ def _run_slime(monkeypatch, name, *, num_rollout, budget=None, on_train=None, **
 
 def _clock(monkeypatch, times):
     clock = iter(times)
-    monkeypatch.setattr(budget_mod.time, "time", lambda: next(clock))
+    # Only the budget reads this clock; the patched loops also call time.time().
+    monkeypatch.setattr(budget_mod, "time", SimpleNamespace(time=lambda: next(clock)))
 
 
 def test_budget_stop_is_reported_by_the_controller(monkeypatch):
@@ -297,6 +298,310 @@ def test_final_acknowledgment_retries_transient_publish_errors(monkeypatch):
     events, state = _run_slime(monkeypatch, "slime_train", num_rollout=2)
     assert state.phase == "completed"
     assert events[-1] == ("dispose",)
+
+
+DISPOSER = [
+    "miles_disposer_train",
+    "miles_disposer_train_async",
+    "miles_disposer_beam_train_async",
+    "miles_disposer_inkling_train_async",
+]
+DISPOSER_ASYNC = DISPOSER[1:]
+
+
+def _run_miles(monkeypatch, name, *, num_rollout, budget=None, on_train=None, **extra):
+    """Run a current (Disposer-layout) Miles loop against async fakes."""
+    import asyncio
+
+    events, tasks = [], []
+    use_critic = extra.get("use_critic", False)
+
+    async def noop(*args, **kwargs):
+        pass
+
+    class Model:
+        def __init__(self, role):
+            self.role = role
+
+        async def train(self, rollout_id, data, external_data=None):
+            # The data's rollout proves no step trains on a stale batch.
+            events.append((f"train_{self.role}", rollout_id, data[1]))
+            if on_train:
+                on_train(self.role, rollout_id)
+
+        async def save_model(self, rollout_id, force_sync=False):
+            events.append((f"save_{self.role}", rollout_id, force_sync))
+
+        offload = onload = clear_memory = offload_grad_buffer = staticmethod(noop)
+
+    class Executor:
+        async def get(self, rollout_id):
+            events.append(("generate", rollout_id))
+            await asyncio.sleep(0)
+            return ("data", rollout_id)
+
+        async def save(self, rollout_id):
+            events.append(("save_rollout", rollout_id))
+
+        release = staticmethod(noop)
+
+    class Inference:
+        def __getattr__(self, name):
+            return noop
+
+    class EvalDispatcher:
+        def __init__(self, *args):
+            pass
+
+        async def dispatch(self, rollout_id, **kwargs):
+            events.append(("eval", rollout_id))
+
+        drain = staticmethod(noop)
+
+    async def eager_create_task(coro):
+        task = asyncio.ensure_future(coro)
+        tasks.append(task)
+        return task
+
+    async def update_weights(*args, rollout_id=None):
+        events.append(("update_weights", rollout_id))
+
+    executor, inference = Executor(), Inference()
+    actor, critic = Model("actor"), Model("critic") if use_critic else None
+
+    async def create_components(args, **kwargs):
+        return (inference, executor, 1000), actor, critic
+
+    async def create_rollout_components(args):
+        return inference, executor, 1000
+
+    async def create_training_models(args, rollout_executor):
+        return actor, critic
+
+    def should_run_periodic_action(rollout_id, interval, per_epoch=None, total=None):
+        if interval is None:
+            return False
+        return (rollout_id + 1) % interval == 0 or rollout_id == total - 1
+
+    miles = SimpleNamespace(
+        create_components=create_components,
+        create_rollout_components=create_rollout_components,
+        create_training_models=create_training_models,
+        create_trainer_handles=lambda *args, **kwargs: None,
+        maybe_start_api_server=lambda *args, **kwargs: None,
+        update_weights=update_weights,
+        EvalDispatcher=EvalDispatcher,
+        compute_trainer_configs=lambda args: None,
+        validate_async_off_policy_correction=lambda args: None,
+        parse_args=None,
+        Disposer=object,
+        eager_create_task=eager_create_task,
+        with_disposer=None,
+        remove_rollout_data_refs=lambda *args: None,
+        remove_train_output_refs=lambda *args: None,
+        maybe_start_mini_ft_controller=lambda args: None,
+        lora_rollout_enabled=lambda args: False,
+        should_run_periodic_action=should_run_periodic_action,
+        OrchestratorStartupInfo=object,
+        init_orchestration_script=lambda *args, **kwargs: None,
+        parse_orchestrator_startup_info=None,
+        checkpoint_decay=None,
+        GPU_MEMORY_TYPE_CUDA_GRAPH="cuda_graph",
+        GPU_MEMORY_TYPE_KV_CACHE="kv_cache",
+        GPU_MEMORY_TYPE_WEIGHTS="weights",
+    )
+    for module_name in (
+        "sglang",
+        "sglang.srt",
+        "sglang.srt.constants",
+        "miles",
+        "miles.ray",
+        "miles.ray.placement_group",
+        "miles.ray.rollout",
+        "miles.ray.rollout.eval_dispatch",
+        "miles.ray.specs",
+        "miles.ray.specs.train",
+        "miles.utils",
+        "miles.utils.arguments",
+        "miles.utils.async_utils",
+        "miles.utils.data",
+        "miles.utils.ft_utils",
+        "miles.utils.ft_utils.mini_ft_controller",
+        "miles.utils.lora",
+        "miles.utils.lora.utils",
+        "miles.utils.misc",
+        "miles.utils.orchestration_utils",
+    ):
+        monkeypatch.setitem(sys.modules, module_name, miles)
+    if budget is not None:
+        env = budget.driver_env(started_at=0.0, gpus=1, gpu_hour_usd=None)
+        monkeypatch.setenv(budget_mod.BUDGET_ENV, env[budget_mod.BUDGET_ENV])
+
+    src = (TESTDATA / f"{name}.py.input").read_text()
+    if budget is not None:
+        src = budget_patch(src)
+    namespace = {"__name__": name}
+    exec(compile(control_patch(src), "train.py", "exec"), namespace)
+    args = SimpleNamespace(
+        colocate=False,
+        fully_async=False,
+        pause_generation_mode="abort",
+        colocate_memory_peak_device="cpu",
+        offload_rollout=False,
+        offload_train=False,
+        check_weight_update_equal=False,
+        num_rollout=num_rollout,
+        start_rollout_id=0,
+        eval_interval=None,
+        skip_eval_before_train=True,
+        use_critic=False,
+        num_critic_only_steps=0,
+        save_interval=None,
+        save_trigger_sentinel=None,
+        keep_recent_checkpoints=None,
+        debug_exit_after_rollout=None,
+        update_weights_interval=1,
+        save="/checkpoints/run",
+        load=None,
+    )
+    for key, value in extra.items():
+        setattr(args, key, value)
+
+    async def run():
+        startup = args if "beam" in name else SimpleNamespace(args=args)
+        await namespace["train"](
+            startup, disposer=SimpleNamespace(add=lambda *objs: None)
+        )
+        # The Disposer runs next: no generation may still be in flight.
+        assert all(task.done() for task in tasks)
+        await asyncio.gather(*tasks)
+
+    asyncio.run(run())
+    trained = [e for e in events if e[0] == "train_actor"]
+    assert all(rollout_id == data for _, rollout_id, data in trained), trained
+    return events, FakeStore.states[RUN_ID]
+
+
+@pytest.mark.parametrize("name", DISPOSER)
+def test_disposer_entrypoints_take_both_patches(name):
+    patched = control_patch(budget_patch((TESTDATA / f"{name}.py.input").read_text()))
+    assert "check_async(rollout_id + 1, budget_final=_md_final)" in patched
+    lines = patched.splitlines()
+    main = lines.index("if __name__ == '__main__':")
+    assert lines[main - 1] == "    await _dojo_control.finish_async()"
+
+
+@pytest.mark.parametrize("name", DISPOSER)
+@pytest.mark.parametrize("update_weights_interval", [1, 4])
+def test_disposer_requested_stop_saves_and_exits(
+    monkeypatch, name, update_weights_interval
+):
+    def shorten(role, rollout_id):
+        if rollout_id == 0:
+            run_control.request_stop(RUN_ID, 2)
+
+    events, state = _run_miles(
+        monkeypatch,
+        name,
+        num_rollout=8,
+        on_train=shorten,
+        update_weights_interval=update_weights_interval,
+    )
+    assert [e[1] for e in events if e[0] == "train_actor"] == [0, 1]
+    assert [e for e in events if e[0] == "save_actor"] == [("save_actor", 1, True)]
+    # The requested stop leaves right after its save: no weight sync or eval.
+    after = events[events.index(("save_actor", 1, True)) + 1 :]
+    assert {e[0] for e in after} <= {"save_rollout"}
+    assert state.phase == "stopped"
+    assert run_control.control_status(RUN_ID).request_status == "stopped"
+
+
+@pytest.mark.parametrize("name", DISPOSER)
+@pytest.mark.parametrize("requested_during", [0, 1])
+@pytest.mark.parametrize("fully_async", [False, True])
+def test_disposer_extension_trains_each_new_rollout_on_its_own_batch(
+    monkeypatch, name, requested_during, fully_async
+):
+    if fully_async and name not in DISPOSER_ASYNC:
+        pytest.skip("--fully-async requires train_async.py")
+
+    # During rollout 1 the original endpoint has already ruled out prefetch.
+    def extend(role, rollout_id):
+        if rollout_id == requested_during:
+            run_control.request_stop(RUN_ID, 4)
+
+    events, state = _run_miles(
+        monkeypatch,
+        name,
+        num_rollout=2,
+        on_train=extend,
+        fully_async=fully_async,
+        update_weights_interval=2,
+    )
+    assert [e[1] for e in events if e[0] == "train_actor"] == [0, 1, 2, 3]
+    assert [e[1] for e in events if e[0] == "generate"] == [0, 1, 2, 3]
+    assert state.completed_steps == 4
+    assert state.phase == "stopped"
+
+
+def test_disposer_colocated_extension_restarts_generation(monkeypatch):
+    def extend(role, rollout_id):
+        if rollout_id == 1:
+            run_control.request_stop(RUN_ID, 3)
+
+    events, state = _run_miles(
+        monkeypatch,
+        "miles_disposer_train_async",
+        num_rollout=2,
+        on_train=extend,
+        colocate=True,
+        fully_async=True,
+    )
+    assert [e[1] for e in events if e[0] == "generate"] == [0, 1, 2]
+    assert [e[1] for e in events if e[0] == "train_actor"] == [0, 1, 2]
+    assert state.phase == "stopped"
+
+
+@pytest.mark.parametrize("name", DISPOSER_ASYNC)
+def test_disposer_spent_budget_drains_and_starts_no_generation(monkeypatch, name):
+    _clock(monkeypatch, [0.0, 0.0, 30.0])  # rollout 2 spends the budget
+    events, state = _run_miles(
+        monkeypatch,
+        name,
+        num_rollout=budget_mod.UNBOUNDED_ROLLOUTS,
+        budget=Budget(max_hours=0.005),
+        update_weights_interval=4,
+    )
+    assert [e[1] for e in events if e[0] == "train_actor"] == [0, 1, 2]
+    # 3 was prefetched before the budget ran out; nothing starts after it.
+    assert [e[1] for e in events if e[0] == "generate"] == [0, 1, 2, 3]
+    assert ("save_actor", 2, True) in events
+    assert state.phase == "completed"
+    assert state.stop_reason == "budget"
+
+
+def test_disposer_sync_budget_keeps_final_eval(monkeypatch):
+    _clock(monkeypatch, [0.0, 0.0, 30.0])
+    events, state = _run_miles(
+        monkeypatch,
+        "miles_disposer_train",
+        num_rollout=budget_mod.UNBOUNDED_ROLLOUTS,
+        budget=Budget(max_hours=0.005),
+        eval_interval=1,
+    )
+    tail = [e[0] for e in events[events.index(("save_actor", 2, True)) :]]
+    # Native Miles syncs weights to feed the final eval.
+    assert tail == ["save_actor", "update_weights", "eval"]
+    assert state.stop_reason == "budget"
+
+
+@pytest.mark.parametrize("name", DISPOSER)
+def test_disposer_run_without_a_request_completes(monkeypatch, name):
+    events, state = _run_miles(monkeypatch, name, num_rollout=3, save_interval=3)
+    assert [e[1] for e in events if e[0] == "train_actor"] == [0, 1, 2]
+    assert [e[1] for e in events if e[0] == "generate"] == [0, 1, 2]
+    assert state.phase == "completed"
+    assert state.stop_reason is None
 
 
 UNSUPPORTED_ENTRYPOINT = """\

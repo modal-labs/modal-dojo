@@ -43,20 +43,26 @@ def _is_rollout_loop(node: ast.AST) -> bool:
     )
 
 
-def _is_save_check(node: ast.AST) -> bool:
+def _is_save_schedule(node: ast.AST) -> bool:
+    return any(
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.func.id == "should_run_periodic_action"
+        and len(call.args) > 1
+        and isinstance(call.args[1], ast.Attribute)
+        and call.args[1].attr == "save_interval"
+        for call in ast.walk(node)
+    )
+
+
+def _is_save_check(node: ast.AST, due: set[str]) -> bool:
+    """An ``if`` on the save schedule, inline or through a variable such as
+    current Miles' ``scheduled_save_due``."""
     if not isinstance(node, ast.If):
         return False
-    for call in ast.walk(node.test):
-        if (
-            isinstance(call, ast.Call)
-            and isinstance(call.func, ast.Name)
-            and call.func.id == "should_run_periodic_action"
-            and len(call.args) > 1
-            and isinstance(call.args[1], ast.Attribute)
-            and call.args[1].attr == "save_interval"
-        ):
-            return True
-    return False
+    return _is_save_schedule(node.test) or any(
+        isinstance(name, ast.Name) and name.id in due for name in ast.walk(node.test)
+    )
 
 
 def patch_source(src: str) -> str:
@@ -66,7 +72,14 @@ def patch_source(src: str) -> str:
     loop = next((n for n in ast.walk(tree) if _is_rollout_loop(n)), None)
     if loop is None:
         raise RuntimeError("budget patch: no `for rollout_id in range(...)` loop")
-    save = next((n for n in ast.walk(loop) if _is_save_check(n)), None)
+    due = {
+        target.id
+        for n in ast.walk(loop)
+        if isinstance(n, ast.Assign) and _is_save_schedule(n.value)
+        for target in n.targets
+        if isinstance(target, ast.Name)
+    }
+    save = next((n for n in ast.walk(loop) if _is_save_check(n, due)), None)
     if save is None:
         raise RuntimeError("budget patch: no save_interval check in the loop")
     imports = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
