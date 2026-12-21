@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import inspect
 import os
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Literal
 
 from modal_dojo._api_reference import exclude_from_api_reference
 from modal_dojo.common.errors import DojoConfigError
@@ -31,6 +31,8 @@ class SpindleRecipe:
     ``train(yes=True)``. Spindle model backends are reused or added as needed;
     the server and its backends persist after the run. ``context_length`` is
     total sequence capacity; GPU overrides constrain the backend selection.
+    ``parameterization="full"`` trains every weight on a full-parameter
+    backend instead of a LoRA one, and ignores the config's ``lora_rank``.
     Provisioning requires the ``spindle-deploy`` extra and Python 3.12.
     Checkpoints stay on the server. The config's ``log_path`` is
     replaced by the run's directory on the ``spindle-checkpoints`` volume, from
@@ -47,6 +49,7 @@ class SpindleRecipe:
         base_url: str | None = None,
         api_key: str | None = None,
         context_length: int | None = None,
+        parameterization: Literal["lora", "full"] = "lora",
         trainer_gpu: str | None = None,
         trainer_gpus_per_node: int | None = None,
         trainer_nodes: int | None = None,
@@ -104,6 +107,8 @@ class SpindleRecipe:
                     raise DojoConfigError(f"{name} must be a GPU type such as 'H100'.")
             elif type(value) is not int or value <= 0:
                 raise DojoConfigError(f"{name} must be a positive integer.")
+        if parameterization not in ("lora", "full"):
+            raise DojoConfigError("parameterization must be 'lora' or 'full'.")
         if (
             context_length is not None
             and config is not None
@@ -123,9 +128,12 @@ class SpindleRecipe:
         self.requirements = Requirements(
             program.model_name,
             config.max_tokens if config is not None else 0,
-            config.lora_rank if config is not None else 0,
+            config.lora_rank
+            if config is not None and parameterization == "lora"
+            else 0,
             context_length,
             overrides,
+            parameterization,
         )
         self.base_url = base_url
         self.detach = detach

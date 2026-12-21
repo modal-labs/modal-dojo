@@ -68,6 +68,7 @@ def launch(recipe, *, show_output: bool = True, yes: bool = False) -> TrainingRu
     )
     run.config["recipe"].update(
         context_length=recipe.requirements.context_length,
+        parameterization=recipe.requirements.parameterization,
         **recipe.requirements.overrides,
     )
 
