@@ -1,17 +1,12 @@
 """Install shared cooperative stopping in Slime/Miles training entrypoints.
 
 This build-time script uses the AST to identify the loop and native save block.
-It runs after source overlays, reporting patches, and the budget patch. Two
-cleanup layouts are supported: slime's ``rollout_manager.dispose`` after the
-loop and Miles' ``Disposer``, which cleans up after ``train`` returns.
+It runs after source overlays and reporting patches. Two cleanup layouts are
+supported: slime's ``rollout_manager.dispose`` after the loop and Miles'
+``Disposer``, which cleans up after ``train`` returns.
 An unknown loop/save/cleanup layout is left unpatched with a build-log warning:
 its trainer never registers, so ``set-steps`` reports that the run does not
 support dynamic stopping and the launcher does not wait for an acknowledgment.
-
-With a Budget, the budget patch's per-rollout decision is passed to the
-controller, so one controller decides every early stop: a spent Budget starts no
-speculative generation, drains any in flight, and is acknowledged as a budget
-stop rather than as the completion of a pending target.
 """
 
 from __future__ import annotations
@@ -22,10 +17,6 @@ from pathlib import Path
 import sys
 
 MARKER = "PATCHED_MODAL_DOJO_TRAINING_CONTROL_V2"
-# budget_stop_patch.MARKER; this script runs standalone, without modal_dojo.
-BUDGET_MARKER = "PATCHED_MODAL_DOJO_BUDGET_STOP"
-BUDGET_DECISION = "_md_final = _md_budget_final(args, rollout_id)"
-_BUDGET_SCAFFOLDING = {"_md_final = False", "if _md_final:\n    break"}
 
 
 def _statements(source: str) -> list[ast.stmt]:
@@ -68,15 +59,10 @@ def _assigns(node: ast.AST, name: str) -> bool:
 
 
 def _unwrap(body: list[ast.stmt]) -> list[ast.stmt]:
-    """The statements inside timing contexts that wrap a whole block.
-
-    The budget patch's ``_md_final`` reset and break sit beside the context.
-    """
-    while True:
-        rest = [n for n in body if ast.unparse(n) not in _BUDGET_SCAFFOLDING]
-        if len(rest) != 1 or not isinstance(rest[0], (ast.With, ast.AsyncWith)):
-            return body
-        body = rest[0].body
+    """The statements inside timing contexts that wrap a whole block."""
+    while len(body) == 1 and isinstance(body[0], (ast.With, ast.AsyncWith)):
+        body = body[0].body
+    return body
 
 
 def _uses_disposer(train: ast.AsyncFunctionDef | ast.FunctionDef) -> bool:
@@ -219,20 +205,7 @@ def patch_source(source: str) -> str:
     if force_count == 0:
         raise ValueError("Native checkpoint path has no force_sync support")
 
-    budget = BUDGET_MARKER in source
-    if budget:
-        decisions = [
-            node
-            for node in save_body[: save_body.index(save)]
-            if ast.unparse(node) == BUDGET_DECISION
-        ]
-        if len(decisions) != 1:
-            raise ValueError(
-                "Budget decision must precede the native checkpoint boundary"
-            )
-    boundary = call(
-        "check", "rollout_id + 1" + (", budget_final=_md_final" if budget else "")
-    )
+    boundary = call("check", "rollout_id + 1")
     if has_prefetch and disposer:
         # Prefetch is gated by the acknowledged target (see
         # _install_disposer_lookahead), so only drain here: starting generation
@@ -283,12 +256,9 @@ def patch_source(source: str) -> str:
     save_index = save_body.index(save)
     save_body[save_index:save_index] = _statements(boundary)
     save_index = save_body.index(save)
-    # A requested stop skips the rest of the rollout. A Budget stop keeps its
-    # weight sync and final eval; the controller then ends the loop.
+    # A requested stop skips the rest of the rollout.
     save_body[save_index + 1 : save_index + 1] = _statements(
-        "if _dojo_control.stopping:\n    "
-        + call("checkpoint_saved")
-        + "\n    if _dojo_control.exit_after_save:\n        break"
+        "if _dojo_control.stopping:\n    " + call("checkpoint_saved") + "\n    break"
     )
     if late_generation is not None:
         # An extension acknowledged at the old final step's boundary, after
@@ -320,9 +290,8 @@ def _install_disposer_lookahead(loop: ast.For, has_prefetch: bool) -> ast.Assign
 
     Every ``rollout_id + 1 < args.num_rollout`` (prefetch, colocated restart,
     the next rollout's weight sync) reads the current target, and no new
-    generation starts once the controller finishes (a Budget stop continues
-    its rollout). Returns the prefetch assignment for late extensions, or None
-    for the synchronous loop.
+    generation starts once the controller finishes. Returns the prefetch
+    assignment for late extensions, or None for the synchronous loop.
     """
     more = ast.parse(
         "rollout_id + 1 < _dojo_control.target_steps and not _dojo_control.finished",

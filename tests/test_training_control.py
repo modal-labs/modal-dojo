@@ -1,4 +1,4 @@
-"""Run the real slime loops with the budget and training-control patches applied."""
+"""Run the real slime and Miles loops with the training-control patch applied."""
 
 import sys
 import types
@@ -7,13 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from modal_dojo import Budget
-from modal_dojo.common import budget as budget_mod
 from modal_dojo.common import run_control
-from modal_dojo.common.budget_stop_patch import patch_source as budget_patch
 from modal_dojo.common.patch_training_control import patch_source as control_patch
 
-TESTDATA = Path(__file__).parent / "testdata" / "budget_stop"
+TESTDATA = Path(__file__).parent / "testdata" / "training_control"
 RUN_ID = "test-run"
 
 
@@ -42,29 +39,9 @@ def fake_store(monkeypatch):
     FakeStore.requests, FakeStore.states = {}, {}
     monkeypatch.setattr(run_control, "ControlStore", FakeStore)
     monkeypatch.setenv("MODAL_DOJO_TRAINING_RUN_ID", RUN_ID)
-    monkeypatch.delenv(budget_mod.BUDGET_ENV, raising=False)
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "slime_train",
-        "slime_train_async",
-        "miles_disposer_train",
-        "miles_disposer_train_async",
-    ],
-)
-def test_control_patch_passes_the_budget_decision_to_the_controller(name):
-    src = (TESTDATA / f"{name}.py.input").read_text()
-    patched = control_patch(budget_patch(src))
-    assert "check(rollout_id + 1, budget_final=_md_final)" in patched.replace(
-        "check_async", "check"
-    )
-    assert "_dojo_control.exit_after_save" in patched
-    assert "budget_final" not in control_patch(src)
-
-
-def _run_slime(monkeypatch, name, *, num_rollout, budget=None, on_train=None, **extra):
+def _run_slime(monkeypatch, name, *, num_rollout, on_train=None, **extra):
     events = []
 
     class Model:
@@ -139,13 +116,8 @@ def _run_slime(monkeypatch, name, *, num_rollout, budget=None, on_train=None, **
     }
     for module_name, module in fakes.items():
         monkeypatch.setitem(sys.modules, module_name, module)
-    if budget is not None:
-        env = budget.driver_env(started_at=0.0, gpus=1, gpu_hour_usd=None)
-        monkeypatch.setenv(budget_mod.BUDGET_ENV, env[budget_mod.BUDGET_ENV])
 
     src = (TESTDATA / f"{name}.py.input").read_text()
-    if budget is not None:
-        src = budget_patch(src)
     namespace = {"__name__": name}
     exec(compile(control_patch(src), "train.py", "exec"), namespace)
     args = SimpleNamespace(
@@ -170,67 +142,6 @@ def _run_slime(monkeypatch, name, *, num_rollout, budget=None, on_train=None, **
         setattr(args, key, value)
     namespace["train"](args)
     return events, FakeStore.states[RUN_ID]
-
-
-def _clock(monkeypatch, times):
-    clock = iter(times)
-    # Only the budget reads this clock; the patched loops also call time.time().
-    monkeypatch.setattr(budget_mod, "time", SimpleNamespace(time=lambda: next(clock)))
-
-
-def test_budget_stop_is_reported_by_the_controller(monkeypatch):
-    _clock(monkeypatch, [0.0, 0.0, 30.0])  # rollout 2 spends the budget
-    events, state = _run_slime(
-        monkeypatch,
-        "slime_train",
-        num_rollout=budget_mod.UNBOUNDED_ROLLOUTS,
-        budget=Budget(max_hours=0.005),
-    )
-    assert [e[1] for e in events if e[0] == "train_actor"] == [0, 1, 2]
-    assert [e for e in events if e[0] == "save_actor"] == [("save_actor", 2, True)]
-    # Unlike a requested stop, a spent Budget keeps its weight sync and final eval.
-    tail = [e[0] for e in events[events.index(("save_actor", 2, True)) :]]
-    assert tail == ["save_actor", "update_weights", "eval", "dispose"]
-    assert state.phase == "completed"
-    assert state.stop_reason == "budget"
-    assert state.checkpoint_path == "/checkpoints/run"
-
-
-def test_spent_budget_starts_no_generation_and_drains_the_prefetch(monkeypatch):
-    _clock(monkeypatch, [0.0, 0.0, 30.0])
-    events, state = _run_slime(
-        monkeypatch,
-        "slime_train_async",
-        num_rollout=budget_mod.UNBOUNDED_ROLLOUTS,
-        budget=Budget(max_hours=0.005),
-        update_weights_interval=4,  # no weight sync drains rollout 3 for us
-    )
-    generated = [e[1] for e in events if e[0] == "generate"]
-    waited = [e[1] for e in events if e[0] == "wait"]
-    assert generated == [0, 1, 2, 3]  # 3 was prefetched before the budget ran out
-    assert waited == generated
-    assert events.index(("wait", 3)) < events.index(("save_actor", 2, True))
-    assert events[-1][0] == "dispose"
-    assert state.stop_reason == "budget"
-
-
-def test_target_beyond_a_spent_budget_is_not_applied(monkeypatch):
-    _clock(monkeypatch, [0.0, 0.0, 30.0])
-
-    def extend(role, rollout_id):
-        if rollout_id == 0:
-            run_control.request_stop(RUN_ID, 10)
-
-    events, state = _run_slime(
-        monkeypatch,
-        "slime_train",
-        num_rollout=budget_mod.UNBOUNDED_ROLLOUTS,
-        budget=Budget(max_hours=0.005),
-        on_train=extend,
-    )
-    status = run_control.control_status(RUN_ID)
-    assert state.completed_steps == 3
-    assert status.request_status == "not_applied"
 
 
 @pytest.mark.parametrize("name", ["slime_train", "slime_train_async"])
@@ -287,23 +198,6 @@ def test_original_target_finishes_like_an_untouched_run(
     assert run_control.control_status(RUN_ID).request_status == "completed"
 
 
-def test_requested_stop_within_a_budget_is_a_requested_stop(monkeypatch):
-    def shorten(role, rollout_id):
-        if rollout_id == 0:
-            run_control.request_stop(RUN_ID, 2)
-
-    events, state = _run_slime(
-        monkeypatch,
-        "slime_train",
-        num_rollout=4,
-        budget=Budget(max_rollouts=4),
-        on_train=shorten,
-    )
-    assert [e[1] for e in events if e[0] == "train_actor"] == [0, 1]
-    assert state.phase == "stopped"
-    assert state.stop_reason == "request"
-
-
 @pytest.mark.parametrize("name", ["slime_train", "slime_train_async"])
 def test_actor_critic_stop_targets_start_after_critic_only_steps(monkeypatch, name):
     def shorten(role, rollout_id):
@@ -353,7 +247,7 @@ DISPOSER = [
 DISPOSER_ASYNC = DISPOSER[1:]
 
 
-def _run_miles(monkeypatch, name, *, num_rollout, budget=None, on_train=None, **extra):
+def _run_miles(monkeypatch, name, *, num_rollout, on_train=None, **extra):
     """Run a current (Disposer-layout) Miles loop against async fakes."""
     import asyncio
 
@@ -477,13 +371,8 @@ def _run_miles(monkeypatch, name, *, num_rollout, budget=None, on_train=None, **
         "miles.utils.orchestration_utils",
     ):
         monkeypatch.setitem(sys.modules, module_name, miles)
-    if budget is not None:
-        env = budget.driver_env(started_at=0.0, gpus=1, gpu_hour_usd=None)
-        monkeypatch.setenv(budget_mod.BUDGET_ENV, env[budget_mod.BUDGET_ENV])
 
     src = (TESTDATA / f"{name}.py.input").read_text()
-    if budget is not None:
-        src = budget_patch(src)
     namespace = {"__name__": name}
     exec(compile(control_patch(src), "train.py", "exec"), namespace)
     args = SimpleNamespace(
@@ -527,9 +416,9 @@ def _run_miles(monkeypatch, name, *, num_rollout, budget=None, on_train=None, **
 
 
 @pytest.mark.parametrize("name", DISPOSER)
-def test_disposer_entrypoints_take_both_patches(name):
-    patched = control_patch(budget_patch((TESTDATA / f"{name}.py.input").read_text()))
-    assert "check_async(rollout_id + 1, budget_final=_md_final)" in patched
+def test_disposer_entrypoints_take_the_patch(name):
+    patched = control_patch((TESTDATA / f"{name}.py.input").read_text())
+    assert "await _dojo_control.check_async(rollout_id + 1)" in patched
     lines = patched.splitlines()
     main = lines.index("if __name__ == '__main__':")
     assert lines[main - 1] == "    await _dojo_control.finish_async()"
@@ -604,39 +493,6 @@ def test_disposer_colocated_extension_restarts_generation(monkeypatch):
     assert [e[1] for e in events if e[0] == "generate"] == [0, 1, 2]
     assert [e[1] for e in events if e[0] == "train_actor"] == [0, 1, 2]
     assert state.phase == "stopped"
-
-
-@pytest.mark.parametrize("name", DISPOSER_ASYNC)
-def test_disposer_spent_budget_drains_and_starts_no_generation(monkeypatch, name):
-    _clock(monkeypatch, [0.0, 0.0, 30.0])  # rollout 2 spends the budget
-    events, state = _run_miles(
-        monkeypatch,
-        name,
-        num_rollout=budget_mod.UNBOUNDED_ROLLOUTS,
-        budget=Budget(max_hours=0.005),
-        update_weights_interval=4,
-    )
-    assert [e[1] for e in events if e[0] == "train_actor"] == [0, 1, 2]
-    # 3 was prefetched before the budget ran out; nothing starts after it.
-    assert [e[1] for e in events if e[0] == "generate"] == [0, 1, 2, 3]
-    assert ("save_actor", 2, True) in events
-    assert state.phase == "completed"
-    assert state.stop_reason == "budget"
-
-
-def test_disposer_sync_budget_keeps_final_eval(monkeypatch):
-    _clock(monkeypatch, [0.0, 0.0, 30.0])
-    events, state = _run_miles(
-        monkeypatch,
-        "miles_disposer_train",
-        num_rollout=budget_mod.UNBOUNDED_ROLLOUTS,
-        budget=Budget(max_hours=0.005),
-        eval_interval=1,
-    )
-    tail = [e[0] for e in events[events.index(("save_actor", 2, True)) :]]
-    # Native Miles syncs weights to feed the final eval.
-    assert tail == ["save_actor", "update_weights", "eval"]
-    assert state.stop_reason == "budget"
 
 
 @pytest.mark.parametrize("name", DISPOSER)
@@ -743,38 +599,3 @@ def test_registered_trainer_must_acknowledge_its_attempt(fake_volume):
     )
     with pytest.raises(RuntimeError, match="acknowledgment"):
         _complete(_controlled_run())
-
-
-def test_budget_spent_in_critic_only_steps_fails_without_an_actor_checkpoint(
-    monkeypatch,
-):
-    _clock(monkeypatch, [0.0, 30.0])  # rollout 1 spends the budget
-    with pytest.raises(RuntimeError, match="actor was never trained"):
-        _run_slime(
-            monkeypatch,
-            "slime_train",
-            num_rollout=budget_mod.UNBOUNDED_ROLLOUTS,
-            budget=Budget(max_hours=0.005),
-            use_critic=True,
-            num_critic_only_steps=3,
-        )
-    state = FakeStore.states[RUN_ID]
-    assert state.phase == "failed"
-    assert state.stop_reason == "budget"
-    assert state.completed_steps == 2
-    assert state.checkpoint_path is None
-
-
-def test_rollout_budget_within_critic_only_steps_is_rejected_at_launch():
-    from modal_dojo.common.errors import DojoConfigError
-
-    recipe = SimpleNamespace(
-        budget=Budget(max_rollouts=3),
-        num_rollout=3,
-        use_critic=True,
-        extra_config={"num_critic_only_steps": 3},
-    )
-    with pytest.raises(DojoConfigError, match="critic-only"):
-        budget_mod.validate_recipe_budget(recipe)
-    recipe.budget, recipe.num_rollout = Budget(max_rollouts=4), 4
-    budget_mod.validate_recipe_budget(recipe)
