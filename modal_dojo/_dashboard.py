@@ -1004,8 +1004,25 @@ def fastapi_app():
             await run_in_threadpool(vol_put_summary_items, summary_store, items)
         return items
 
+    async def add_run_control(records: list[JsonDict]) -> None:
+        # Finished runs already carry their final acknowledgment in metadata.
+        controlled = [
+            record
+            for record in records
+            if record.get("status") == "running"
+            and (record.get("metadata") or {}).get("run_control_attempt")
+        ]
+        states = await fetch_all_by_id(
+            MetadataStore.RUN_CONTROL,
+            [record["training_run_id"] for record in controlled],
+        )
+        for record in controlled:
+            if state := states.get(record["training_run_id"]):
+                record["metadata"] = {**record["metadata"], "run_control": state}
+
     async def load_runs() -> list[JsonDict]:
         run_records = await load_list_summary(MetadataStore.TRAINING_RUNS_SUMMARY)
+        await add_run_control(run_records)
         try:
             result_records = await load_list_summary(
                 MetadataStore.TRAIN_RESULTS_SUMMARY
@@ -1208,6 +1225,7 @@ def fastapi_app():
             except KeyError:
                 saved = None
             record["metadata"][METADATA_KEY] = with_saved_results(evals, saved)
+        await add_run_control([record])
         return build_run_summary(record, result)
 
     def _component_manifest(

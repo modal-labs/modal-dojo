@@ -132,6 +132,14 @@ def validate_recipe_budget(recipe: Any) -> None:
     budget = getattr(recipe, "budget", None)
     if budget is None or budget.max_rollouts is None:
         return
+    if getattr(recipe, "use_critic", False):
+        extra_config = getattr(recipe, "extra_config", None) or {}
+        critic_only = int(extra_config.get("num_critic_only_steps") or 0)
+        if budget.max_rollouts <= critic_only:
+            raise DojoConfigError(
+                f"budget.max_rollouts={budget.max_rollouts} ends within the "
+                f"{critic_only} critic-only steps, so the actor would never train"
+            )
     if recipe.num_rollout != budget.max_rollouts:
         raise DojoConfigError(
             f"num_rollout={recipe.num_rollout} disagrees with "

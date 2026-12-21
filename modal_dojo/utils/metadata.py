@@ -27,6 +27,7 @@ class MetadataStore(Enum):
     TRAINING_RUNS = "training-runs"
     TRAINING_RUNS_SUMMARY = "training-runs-summary"
     FRAMEWORK_STATUS_TOKENS = "framework-status-tokens"
+    RUN_CONTROL = "run-control"
     TRAIN_RESULTS = "train-results"
     TRAIN_RESULTS_SUMMARY = "train-results-summary"
     TRAINING_ROLLOUTS = "training-rollouts"
