@@ -137,7 +137,6 @@ class Qwen4_35B_Miles_LoRA_Recipe(MilesRecipe):
     sglang_linear_attn_prefill_backend: str = "flashinfer"
     sglang_moe_runner_backend: str | None = "triton"
     sglang_chunked_prefill_size: int = 8192
-    sglang_disable_radix_cache: bool = True
     sglang_mem_fraction_static: float = 0.7
     sglang_lora_backend: str | None = "triton"
     sglang_lora_strict_loading: bool = True
