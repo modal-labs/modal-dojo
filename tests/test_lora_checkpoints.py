@@ -190,6 +190,7 @@ def test_conversion_runs_without_its_marker(monkeypatch) -> None:
     monkeypatch.setattr(
         checkpoint_mod.Volume, "from_name", lambda *a, **k: FakeCheckpointVolume([], {})
     )
+    monkeypatch.setattr(checkpoint_mod, "dojo_volume", lambda name: name)
     monkeypatch.setattr(modal, "App", MagicMock(side_effect=RuntimeError("convert")))
 
     with pytest.raises(RuntimeError, match="convert"):
