@@ -20,7 +20,6 @@ import modal
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from modal_dojo.utils.metadata import MetadataStore, vol_get, vol_put
-from modal_dojo.common.budget import BUDGET_ENV
 
 logger = logging.getLogger(__name__)
 CONTROL_DICT = "modal-dojo-run-control"
@@ -52,12 +51,11 @@ class ControlState(BaseModel):
     # Actor-critic runs train only the critic for their first steps; stopping
     # there would leave no actor checkpoint, so targets start after them.
     min_steps: int = 1
-    max_steps: int | None = None
     completed_steps: int = 0
     can_checkpoint: bool = True
     request: StopRequest | None = None
-    # What ended training early: the client's target or the launch-time Budget.
-    stop_reason: Literal["request", "budget"] | None = None
+    # Set when the client's target ended training early.
+    stop_reason: Literal["request"] | None = None
     checkpoint_path: str | None = None
     updated_at: float = Field(default_factory=time.time)
 
@@ -77,12 +75,6 @@ class RunControlStatus(BaseModel):
         if state and state.request == self.requested:
             if state.phase == "running":
                 return "acknowledged"
-            if (
-                state.stop_reason == "budget"
-                and state.completed_steps < self.requested.stop_step
-            ):
-                # The Budget ended training before this target was reached.
-                return "not_applied"
             return state.phase
         if state and state.phase != "running":
             return "not_applied"
@@ -160,10 +152,6 @@ def request_stop(run_id: str, step: int) -> StopRequest:
             f"after {state.min_steps - 1} critic-only steps, and an earlier stop "
             "would leave no actor checkpoint."
         )
-    if state.max_steps is not None and step > state.max_steps:
-        raise ValueError(
-            f"Stop step exceeds the launch-time Budget limit ({state.max_steps})."
-        )
     store.submit(request)
     return request
 
@@ -172,14 +160,10 @@ class TrainingController:
     """Driver-only boundary checks. Never called by individual GPU ranks.
 
     ``check`` latches a stop before the existing checkpoint block; the patch
-    forces a synchronous save, then calls ``checkpoint_saved``. A requested
-    stop then leaves the loop at once (``exit_after_save``). A spent Budget,
-    reported by the budget patch, finishes its rollout as before (weight sync
-    and final eval) but through this controller, so it starts no speculative
-    generation and drains any in flight. ``finish`` is called after native
-    rollout cleanup succeeds or, for a Miles ``Disposer``, just before it runs;
-    a cleanup failure still fails the trainer, so the launcher records no
-    success. The recipe/LR horizon is never changed.
+    forces a synchronous save, then calls ``checkpoint_saved``, and the loop
+    leaves at once. ``finish`` is called after native rollout cleanup succeeds
+    or, for a Miles ``Disposer``, just before it runs; a cleanup failure still
+    fails the trainer, so the launcher records no success. The recipe/LR horizon is never changed.
     A resumed run already at its target uses its loaded checkpoint and
     executes no additional training update.
     """
@@ -200,7 +184,6 @@ class TrainingController:
                 if getattr(args, "use_critic", False)
                 else 1
             ),
-            max_steps=args.num_rollout if os.environ.get(BUDGET_ENV) else None,
             completed_steps=args.start_rollout_id,
             can_checkpoint=bool(args.save),
         )
@@ -225,11 +208,6 @@ class TrainingController:
     def target_steps(self) -> int:
         request = self.state.request
         return request.stop_step if request else self.state.original_steps
-
-    @property
-    def exit_after_save(self) -> bool:
-        """Whether to skip the rest of the final rollout after its save."""
-        return self.stopping and self.state.stop_reason == "request"
 
     def iterations(self, start: int) -> Iterator[int]:
         # The driver polls at the save boundary. Re-read the acknowledged target
@@ -272,7 +250,7 @@ class TrainingController:
         else:
             self._dirty = False
 
-    def check(self, completed_steps: int, *, budget_final: bool = False) -> None:
+    def check(self, completed_steps: int) -> None:
         if self.finished:
             return
         self.state.completed_steps = completed_steps
@@ -291,24 +269,18 @@ class TrainingController:
             if (
                 not self.state.can_checkpoint
                 or request.stop_step < self.state.min_steps
-                or (
-                    self.state.max_steps is not None
-                    and request.stop_step > self.state.max_steps
-                )
             ):
                 raise ValueError("Invalid stop request for this training driver.")
             self.state.request = request
         target = self.state.request
         reached = completed_steps >= self.target_steps
-        self.finished = reached or budget_final
+        self.finished = reached
         # Reaching the original horizon exactly is the native end of training,
         # even when a request named it (e.g. undoing an extension): no forced
         # save or early exit, so the final weight sync and eval still run.
         native_end = completed_steps == self.state.original_steps
         if reached and target is not None and not native_end:
             self.state.stop_reason = "request"
-        elif budget_final:
-            self.state.stop_reason = "budget"
         self.stopping = self.state.stop_reason is not None
         if self.finished:
             self.state.phase = "stopping"
@@ -320,24 +292,14 @@ class TrainingController:
         ):
             self._publish_progress()
 
-    async def check_async(
-        self, completed_steps: int, *, budget_final: bool = False
-    ) -> None:
-        await asyncio.to_thread(self.check, completed_steps, budget_final=budget_final)
-
-    @property
-    def _before_actor_trains(self) -> bool:
-        """Whether training ended inside the critic-only steps."""
-        return self.state.completed_steps < self.state.min_steps
+    async def check_async(self, completed_steps: int) -> None:
+        await asyncio.to_thread(self.check, completed_steps)
 
     def checkpoint_saved(self, *, path: str | None = None) -> None:
         if not self.stopping:
             raise RuntimeError("Checkpoint acknowledgment without a stop decision.")
         self.state.phase = "checkpointed"
-        # Only a Budget can end training this early (requests are bounded by
-        # min_steps); the save then holds the critic, not a trained actor.
-        if not self._before_actor_trains:
-            self.state.checkpoint_path = path or self.args.save
+        self.state.checkpoint_path = path or self.args.save
         self._publish_progress()
 
     async def checkpoint_saved_async(self) -> None:
@@ -346,18 +308,7 @@ class TrainingController:
     def finish(self) -> None:
         if self.stopping and self.state.phase not in {"checkpointed", "stopped"}:
             raise RuntimeError("Training stopped without completing its checkpoint.")
-        if self.state.stop_reason == "budget" and self._before_actor_trains:
-            self.state.phase = "failed"
-            self._publish_required()
-            raise RuntimeError(
-                f"The Budget ran out after step {self.state.completed_steps}, "
-                f"during the first {self.state.min_steps - 1} critic-only steps; "
-                "the actor was never trained, so there is no actor checkpoint."
-            )
-        # A Budget is a planned limit: those runs complete, as they did before.
-        self.state.phase = (
-            "stopped" if self.state.stop_reason == "request" else "completed"
-        )
+        self.state.phase = "stopped" if self.stopping else "completed"
         self._publish_required()
 
     async def finish_async(self) -> None:

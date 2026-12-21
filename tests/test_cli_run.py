@@ -702,7 +702,7 @@ def test_run_list_renders_schema_columns():
 class FakeControlRun:
     """A run whose trainer acknowledges a target after ``polls`` reads."""
 
-    def __init__(self, *, polls: int, phase: str = "running", stop_reason=None):
+    def __init__(self, *, polls: int, phase: str = "running"):
         from modal_dojo.common.run_control import ControlState
 
         self.request = None
@@ -710,7 +710,6 @@ class FakeControlRun:
         self.state = ControlState(
             attempt_id="a", phase=phase, original_steps=8, completed_steps=3
         )
-        self.stop_reason = stop_reason
 
     def set_steps(self, steps):
         from modal_dojo.common.run_control import StopRequest
@@ -724,9 +723,7 @@ class FakeControlRun:
         self.polls -= 1
         observed = self.state
         if self.polls <= 0:
-            observed = observed.model_copy(
-                update={"request": self.request, "stop_reason": self.stop_reason}
-            )
+            observed = observed.model_copy(update={"request": self.request})
         return RunControlStatus(requested=self.request, observed=observed)
 
 
@@ -764,13 +761,6 @@ def test_set_steps_wait_times_out_while_pending(monkeypatch):
     result = _invoke_set_steps(monkeypatch, run, "--wait", "--timeout", "0")
     assert result.exit_code == 5
     assert "has not acknowledged final step 5" in result.output
-
-
-def test_set_steps_wait_reports_a_target_the_budget_preempted(monkeypatch):
-    run = FakeControlRun(polls=1, phase="completed", stop_reason="budget")
-    result = _invoke_set_steps(monkeypatch, run, "--wait")
-    assert result.exit_code == 1
-    assert "Budget ended training first" in result.output
 
 
 def test_set_steps_wait_reports_a_failed_run_as_not_applied(monkeypatch):
