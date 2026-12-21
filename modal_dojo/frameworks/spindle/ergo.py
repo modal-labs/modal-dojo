@@ -40,6 +40,7 @@ _LABELS = {
 }
 _CONTROLS = ("<ctrl0>", "<ctrl1>", "<ctrl2>", "<ctrl3>", "<ctrl4>", "<ctrl100>")
 _OPEN, _REASONING_OPEN, _REASONING_CLOSE, _CALL_OPEN, _CALL_CLOSE, _CLOSE = _CONTROLS
+_EOS = "<eos>"
 
 
 @cache
@@ -77,48 +78,99 @@ def _split_content(message: Message) -> tuple[str, str]:
 
 
 def _tool_definition(tool: ToolSpec) -> dict:
-    parameters = tool.get("parameters") or {}
-    definition = {
-        "type": parameters.get("type", "object"),
-        "properties": {
-            name: {"type": prop.get("type"), "description": prop.get("description")}
-            for name, prop in (parameters.get("properties") or {}).items()
-        },
-    }
-    if parameters.get("required"):
-        definition["required"] = parameters["required"]
+    """A tool's schema as given, with ``type`` and ``properties`` filled in."""
+    parameters = tool.get("parameters")
+    parameters = {} if parameters is None else parameters
+    if not isinstance(parameters, dict):
+        raise ValueError(f"tool {tool['name']!r}: parameters must be a JSON object")
+    if "type" not in parameters:
+        parameters = {"type": "object", **parameters}
+    if "properties" not in parameters:
+        items = list(parameters.items())
+        after_type = list(parameters).index("type") + 1
+        parameters = dict(
+            [*items[:after_type], ("properties", {}), *items[after_type:]]
+        )
     return {
         "type": "function",
         "function": {
             "name": tool["name"],
             "description": tool.get("description") or "",
-            "parameters": definition,
+            "parameters": parameters,
         },
     }
+
+
+def _order_tool_results(messages: list[Message]) -> list[Message]:
+    """Messages with each run of tool results in the order of its calls.
+
+    The format pairs results with calls by position, so a run must answer
+    every call of the assistant turn before it.
+    """
+    ordered, i = [], 0
+    while i < len(messages):
+        message, i = messages[i], i + 1
+        if message["role"] in ("tool", "function"):
+            raise ValueError("Ergo tool results must follow assistant tool calls")
+        ordered.append(message)
+        calls = list(message.get("tool_calls") or ())
+        if message["role"] != "assistant" or not calls:
+            continue
+        start = i
+        while i < len(messages) and messages[i]["role"] in ("tool", "function"):
+            i += 1
+        results = messages[start:i]
+        if not results and i == len(messages):
+            continue
+        if len(results) != len(calls):
+            raise ValueError(
+                f"Ergo tool-result run requires {len(calls)} results; "
+                f"got {len(results)}"
+            )
+        # tinker-cookbook writes a missing call id as "".
+        result_ids = [result.get("tool_call_id") or None for result in results]
+        if all(result_id is None for result_id in result_ids):
+            ordered.extend(results)
+            continue
+        if None in result_ids:
+            raise ValueError("Ergo tool-result run must provide/omit all tool_call_id")
+        call_ids = [call.id or None for call in calls]
+        if None in call_ids or len(set(call_ids)) != len(call_ids):
+            raise ValueError("Ergo assistant tool calls must have unique ids")
+        if len(set(result_ids)) != len(result_ids) or set(result_ids) != set(call_ids):
+            raise ValueError(
+                f"Ergo tool_call_id mismatch: {call_ids!r} vs {result_ids!r}"
+            )
+        by_id = dict(zip(result_ids, results, strict=True))
+        ordered.extend(by_id[call_id] for call_id in call_ids)
+    return ordered
 
 
 class ErgoRenderer(Renderer):
     """Ergo's chat format, with every turn's reasoning kept in history.
 
-    Tool results must follow their assistant turn in the order of its calls;
-    the format has no call id.
+    The format has no call id, so tool results are rendered in the order of
+    the calls they answer.
     """
 
     def __init__(self, tokenizer):
         super().__init__(tokenizer)
-        self._ids = {name: tokenizer.convert_tokens_to_ids(name) for name in _CONTROLS}
+        self._ids = {
+            name: tokenizer.convert_tokens_to_ids(name) for name in (*_CONTROLS, _EOS)
+        }
 
     @property
     def has_extension_property(self) -> bool:
         return True
 
     def get_stop_sequences(self) -> list[int]:
-        return [self._ids[_CLOSE]]
+        return [self._ids[_CLOSE], self._ids[_EOS]]
 
     def _text(self, text: str) -> list[int]:
         return self.tokenizer.encode(text, add_special_tokens=False)
 
     def _with_system(self, messages: list[Message]) -> list[Message]:
+        messages = _order_tool_results(messages)
         if any(message["role"] in ("system", "developer") for message in messages):
             return messages
         return [Message(role="system", content=DEFAULT_SYSTEM_PROMPT), *messages]
@@ -137,7 +189,9 @@ class ErgoRenderer(Renderer):
         self, tools: list[ToolSpec], system_prompt: str = ""
     ) -> list[Message]:
         definitions = json.dumps(
-            [_tool_definition(tool) for tool in tools], ensure_ascii=False, indent=2
+            [_tool_definition(tool) for tool in tools],
+            ensure_ascii=False,
+            separators=(",", ":"),
         )
         return [
             Message(
@@ -161,10 +215,12 @@ class ErgoRenderer(Renderer):
             output = self._text(reasoning) + [self._ids[_REASONING_CLOSE]]
             output += self._text(text)
             for call in message.get("tool_calls") or []:
-                payload = {
-                    "name": call.function.name,
-                    "arguments": json.loads(call.function.arguments or "{}"),
-                }
+                arguments = json.loads(call.function.arguments or "{}")
+                if not isinstance(arguments, dict):
+                    raise ValueError(
+                        "Ergo assistant tool call arguments must be a JSON object"
+                    )
+                payload = {"name": call.function.name, "arguments": arguments}
                 output.append(self._ids[_CALL_OPEN])
                 output += self._text(
                     json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -177,18 +233,19 @@ class ErgoRenderer(Renderer):
         )
 
     def parse_response(self, response: list[int]) -> tuple[Message, ParseTermination]:
-        close = self._ids[_CLOSE]
+        ends = (self._ids[_CLOSE], self._ids[_EOS])
+        end = next((i for i, token in enumerate(response) if token in ends), None)
         termination = ParseTermination.MALFORMED
-        if close in response:
-            response = response[: response.index(close)]
+        if end is not None:
+            response = response[:end]
             termination = ParseTermination.STOP_SEQUENCE
         reasoning_close = self._ids[_REASONING_CLOSE]
         if reasoning_close in response:
             split = response.index(reasoning_close)
             reasoning, body = response[:split], response[split + 1 :]
         else:
-            # The response ran out inside its reasoning block.
-            reasoning, body, termination = response, [], ParseTermination.MALFORMED
+            # The turn ended inside its reasoning block.
+            reasoning, body = response, []
         calls, unparsed, text = [], [], []
         while self._ids[_CALL_OPEN] in body:
             start = body.index(self._ids[_CALL_OPEN])
