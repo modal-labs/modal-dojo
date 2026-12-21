@@ -239,7 +239,7 @@ def patch_source(source: str) -> str:
         # before the save would break the layout's deferrals around saves,
         # weight updates and colocated pauses.
         boundary += (
-            "\nif _dojo_control.stopping and rollout_data_next_future is not None:"
+            "\nif _dojo_control.finished and rollout_data_next_future is not None:"
             "\n    await rollout_data_next_future\n    rollout_data_next_future = None"
         )
     elif has_prefetch:
@@ -272,13 +272,14 @@ def patch_source(source: str) -> str:
             "\nif not _dojo_control.finished and rollout_data_next_future is None:\n    "
             + ast.unparse(generation)
         )
-        # Drain speculative generation before saving rollout data state or disposal.
+        # Drain speculative generation before saving rollout data state or disposal,
+        # including one started for an extension that was later reverted.
         wait = (
             "await rollout_data_next_future"
             if asynchronous
             else "ray.get(rollout_data_next_future)"
         )
-        boundary += f"\nif _dojo_control.stopping and rollout_data_next_future is not None:\n    {wait}\n    rollout_data_next_future = None"
+        boundary += f"\nif _dojo_control.finished and rollout_data_next_future is not None:\n    {wait}\n    rollout_data_next_future = None"
     save_index = save_body.index(save)
     save_body[save_index:save_index] = _statements(boundary)
     save_index = save_body.index(save)

@@ -301,7 +301,11 @@ class TrainingController:
         target = self.state.request
         reached = completed_steps >= self.target_steps
         self.finished = reached or budget_final
-        if reached and target is not None:
+        # Reaching the original horizon exactly is the native end of training,
+        # even when a request named it (e.g. undoing an extension): no forced
+        # save or early exit, so the final weight sync and eval still run.
+        native_end = completed_steps == self.state.original_steps
+        if reached and target is not None and not native_end:
             self.state.stop_reason = "request"
         elif budget_final:
             self.state.stop_reason = "budget"

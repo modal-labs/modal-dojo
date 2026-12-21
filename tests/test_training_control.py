@@ -247,6 +247,46 @@ def test_requested_stop_saves_and_exits_after_the_save(monkeypatch, name):
     assert run_control.control_status(RUN_ID).request_status == "stopped"
 
 
+def _target_original(requests):
+    """Request each (rollout_id, target) pair while that rollout trains."""
+
+    def on_train(role, rollout_id):
+        if rollout_id in requests:
+            run_control.request_stop(RUN_ID, requests[rollout_id])
+
+    return on_train
+
+
+# Naming the original step count directly, or reverting an extension to it.
+ORIGINAL_TARGETS = [{0: 3}, {0: 5, 2: 3}]
+
+
+@pytest.mark.parametrize("name", ["slime_train", "slime_train_async"])
+@pytest.mark.parametrize("requests", ORIGINAL_TARGETS)
+@pytest.mark.parametrize("update_weights_interval", [1, 2])
+def test_original_target_finishes_like_an_untouched_run(
+    monkeypatch, name, requests, update_weights_interval
+):
+    events, state = _run_slime(
+        monkeypatch,
+        name,
+        num_rollout=3,
+        on_train=_target_original(requests),
+        update_weights_interval=update_weights_interval,
+    )
+    assert [e[1] for e in events if e[0] == "train_actor"] == [0, 1, 2]
+    # Native end: no forced save, then the native final eval.
+    assert events[-2:] == [("eval", 2), ("dispose",)]
+    assert not [e for e in events if e[0] == "save_actor" and e[2]]
+    # A generation started for the reverted extension is waited for.
+    assert {e[1] for e in events if e[0] == "generate"} == {
+        e[1] for e in events if e[0] == "wait"
+    }
+    assert state.phase == "completed"
+    assert state.stop_reason is None
+    assert run_control.control_status(RUN_ID).request_status == "completed"
+
+
 def test_requested_stop_within_a_budget_is_a_requested_stop(monkeypatch):
     def shorten(role, rollout_id):
         if rollout_id == 0:
@@ -606,6 +646,30 @@ def test_disposer_run_without_a_request_completes(monkeypatch, name):
     assert [e[1] for e in events if e[0] == "generate"] == [0, 1, 2]
     assert state.phase == "completed"
     assert state.stop_reason is None
+
+
+@pytest.mark.parametrize("name", DISPOSER)
+@pytest.mark.parametrize("requests", ORIGINAL_TARGETS)
+@pytest.mark.parametrize("update_weights_interval", [1, 2])
+def test_disposer_original_target_finishes_like_an_untouched_run(
+    monkeypatch, name, requests, update_weights_interval
+):
+    # The harness also asserts no generation is left in flight.
+    events, state = _run_miles(
+        monkeypatch,
+        name,
+        num_rollout=3,
+        eval_interval=1,
+        on_train=_target_original(requests),
+        update_weights_interval=update_weights_interval,
+    )
+    assert [e[1] for e in events if e[0] == "train_actor"] == [0, 1, 2]
+    after = [e[0] for e in events[events.index(("train_actor", 2, 2)) + 1 :]]
+    assert after[-1] == "eval"
+    assert not [e for e in events if e[0] == "save_actor" and e[2]]
+    assert state.phase == "completed"
+    assert state.stop_reason is None
+    assert run_control.control_status(RUN_ID).request_status == "completed"
 
 
 UNSUPPORTED_ENTRYPOINT = """\

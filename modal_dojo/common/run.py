@@ -481,7 +481,8 @@ class TrainingRun(BaseModel):
         revised beyond the original horizon until stopping begins. The existing
         learning-rate schedule is preserved; launch-time Budget limits still apply.
         This returns a submission receipt; use ``control_status()`` to check acknowledgment.
-        A target already passed stops after the current training update.
+        A target already passed stops after the current training update. A target
+        equal to the original step count finishes the run as launched.
         Actor-critic targets must fall after the critic-only steps, so the
         final checkpoint includes the actor. The training driver must have
         started with dynamic stopping support.
