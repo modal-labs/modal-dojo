@@ -132,6 +132,22 @@ def test_ergo_response_parses_reasoning_text_and_tool_calls():
     context = SimpleNamespace(idx=1)
     assert list(renderer.render_message(message, context).output[0].tokens) == response
 
+    # A call that is never closed is not a call, and neither is one without arguments.
+    unclosed = response[:-2] + [ids["<ctrl100>"]]
+    no_arguments = [
+        ids["<ctrl2>"],
+        ids["<ctrl3>"],
+        *tokenizer.encode('{"name":"bash"}'),
+    ]
+    no_arguments += [ids["<ctrl4>"], ids["<ctrl100>"]]
+    for broken, error in (
+        (unclosed, "Ergo tool call is not closed"),
+        (no_arguments, "Ergo tool call needs a string name and object arguments"),
+    ):
+        message, _ = renderer.parse_response(broken)
+        assert "tool_calls" not in message
+        assert [call.error for call in message["unparsed_tool_calls"]] == [error]
+
     reasoning = tokenizer.encode("still reasoning")
     _, termination = renderer.parse_response(reasoning)
     assert termination is ParseTermination.MALFORMED

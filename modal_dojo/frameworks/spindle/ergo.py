@@ -101,6 +101,19 @@ def _tool_definition(tool: ToolSpec) -> dict:
     }
 
 
+def _tool_call(raw: str) -> ToolCall:
+    """The call a ``<ctrl3>...<ctrl4>`` payload spells, or ValueError."""
+    payload = json.loads(raw)
+    name = payload.get("name") if isinstance(payload, dict) else None
+    arguments = payload.get("arguments") if isinstance(payload, dict) else None
+    if not (isinstance(name, str) and isinstance(arguments, dict)):
+        raise ValueError("Ergo tool call needs a string name and object arguments")
+    body = ToolCall.FunctionBody(
+        name=name, arguments=json.dumps(arguments, ensure_ascii=False)
+    )
+    return ToolCall(function=body)
+
+
 def _order_tool_results(messages: list[Message]) -> list[Message]:
     """Messages with each run of tool results in the order of its calls.
 
@@ -251,23 +264,17 @@ class ErgoRenderer(Renderer):
             start = body.index(self._ids[_CALL_OPEN])
             text += body[:start]
             body = body[start + 1 :]
-            end = (
-                body.index(self._ids[_CALL_CLOSE])
-                if self._ids[_CALL_CLOSE] in body
-                else len(body)
-            )
+            if self._ids[_CALL_CLOSE] not in body:
+                raw, body = self.tokenizer.decode(body), []
+                unparsed.append(
+                    UnparsedToolCall(raw_text=raw, error="Ergo tool call is not closed")
+                )
+                break
+            end = body.index(self._ids[_CALL_CLOSE])
             raw, body = self.tokenizer.decode(body[:end]), body[end + 1 :]
             try:
-                payload = json.loads(raw)
-                calls.append(
-                    ToolCall(
-                        function=ToolCall.FunctionBody(
-                            name=payload["name"],
-                            arguments=json.dumps(payload.get("arguments") or {}),
-                        )
-                    )
-                )
-            except (ValueError, KeyError, TypeError) as error:
+                calls.append(_tool_call(raw))
+            except ValueError as error:
                 unparsed.append(UnparsedToolCall(raw_text=raw, error=str(error)))
         text += body
         message = Message(
