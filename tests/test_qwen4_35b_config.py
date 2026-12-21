@@ -48,6 +48,8 @@ def test_qwen4_lora_recipe_trains_tp2_async_on_two_nodes() -> None:
     assert "--skip-actor-forward-only" in args
     assert "--custom-megatron-before-log-prob-hook-path" not in args
     assert "--custom-megatron-before-train-step-hook-path" in args
+    assert "--use-rollout-routing-replay" in args
+    assert "--sglang-disable-radix-cache" not in args
 
 
 def test_qwen4_lora_256k_recipe_keeps_layer_inputs_on_cpu() -> None:

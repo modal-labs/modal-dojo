@@ -19,6 +19,8 @@ class Qwen3_8_27B_Miles_LoRA_Recipe(MilesRecipe):
     """
 
     model_config_class: ClassVar[type[ModelConfig]] = Qwen3_8_27B
+    # Its chat template needs the qwen3_5 mask, which Miles lacks.
+    sft_supported: ClassVar[bool] = False
     miles_model_name: str = "qwen3.5-27B"
 
     gpu_type: str = "H200"

@@ -6,7 +6,6 @@ import modal
 from pydantic import ConfigDict, model_validator
 from pydantic.dataclasses import dataclass
 
-from modal_dojo.common.budget import Budget, validate_recipe_budget
 from modal_dojo.common.dataset import DatasetConfig
 from modal_dojo.common.errors import DojoConfigError
 from modal_dojo.common.metric_mirror import DashboardMetricConfig
@@ -91,7 +90,6 @@ _MILES_SKIP = {
     "custom_megatron_before_train_step_hook",
     "train_function_kwargs",
     "max_retries",
-    "budget",
     # Conversion-only parallelism and scratch: launcher-side, never forwarded to
     # the miles CLI.
     "conversion_tensor_model_parallel_size",
@@ -287,7 +285,15 @@ class MilesRecipe(BaseTrainRecipe):
             Chat-template loss mask for SFT. Miles choices are ``qwen``,
             ``qwen3``, and ``distill_qwen`` (upstream default ``qwen``).
             Emitted only under ``sft_loss`` when not the default. Miles has
-            no ``qwen3_5`` mask; presets that need it raise under SFT.
+            no ``qwen3_5`` mask, so presets that need it raise under SFT
+            unless rows are pretokenized or ``rollout_function`` builds the
+            samples itself.
+            Use ``pretokenized`` to replay every row's ``metadata.input_ids``
+            and equally long binary ``metadata.loss_mask`` without a tokenizer.
+            The first mask entry must be 0 and at least one must be 1.
+            For example, a row can be ``{"metadata": {"input_ids": [5, 6, 7],
+            "loss_mask": [0, 1, 1]}}``; no prompt or label text is needed.
+            ``pretokenized`` cannot be combined with ``rollout_function``.
         num_epoch:
             Passes over the dataset. Replaces ``num_rollout`` when set.
         use_tis:
@@ -395,6 +401,9 @@ class MilesRecipe(BaseTrainRecipe):
             Function applied to rewards after generation and shipped by value.
         rollout_function:
             Custom rollout loop passed through ``--rollout-function-path``.
+            Under ``sft_loss`` it replaces Miles' SFT rollout, with no
+            rollout engines running, so it must build SFT samples itself.
+            Unset an RL rollout function before switching a recipe to SFT.
         custom_rollout_log_function:
             Function called with each rollout's data after dashboard and phase
             reporting.
@@ -496,8 +505,6 @@ class MilesRecipe(BaseTrainRecipe):
         max_retries:
             Modal retries for the training function. Each retry resumes from
             the last checkpoint.
-        budget:
-            Save and stop once this ``Budget`` runs out.
         capture_trace:
             Attach sampled per-request execution traces to recorded rollouts.
         trace_sample_limit:
@@ -617,7 +624,7 @@ class MilesRecipe(BaseTrainRecipe):
     entropy_coef: float = 0.0
     calculate_per_token_loss: bool = False
     loss_type: Literal["policy_loss", "sft_loss"] = "policy_loss"
-    loss_mask_type: Literal["qwen", "qwen3", "distill_qwen"] = "qwen"
+    loss_mask_type: Literal["qwen", "qwen3", "distill_qwen", "pretokenized"] = "qwen"
     use_tis: bool = False
     skip_actor_forward_only: bool = False
 
@@ -742,7 +749,6 @@ class MilesRecipe(BaseTrainRecipe):
     image_env: dict[str, str] = field(default_factory=dict)
     train_function_kwargs: dict[str, Any] = field(default_factory=dict)
     max_retries: int = 10
-    budget: Budget | None = None
     substep_timing: Literal["auto", "off"] = "auto"
 
     # ── Per-sample execution tracing (dashboard timeline) ───────────────────
@@ -782,6 +788,71 @@ class MilesRecipe(BaseTrainRecipe):
             object.__setattr__(self, "extra_config", cfg)
         return self
 
+    @property
+    def _pretokenized_sft(self) -> bool:
+        mode = super()._escape_hatch_values().get("loss_mask_type", self.loss_mask_type)
+        return self.loss_type == "sft_loss" and mode == "pretokenized"
+
+    def _custom_sft_rollout(self, default: Any = None) -> Any:
+        """The caller's own rollout function, which SFT uses in place of Miles'."""
+        hatch = super()._escape_hatch_values()
+        return hatch.get("rollout_function_path") or hatch.get(
+            "rollout_function", default
+        )
+
+    def _sft_replays_tokens(self) -> bool:
+        """Whether SFT replays ``metadata`` tokens with Dojo's rollout function.
+
+        The launcher validates the dataset for replay from this answer, and
+        ``_fields`` selects the rollout function from it, so the two agree.
+        """
+        if not self._pretokenized_sft:
+            return False
+        if custom := self._custom_sft_rollout(self.rollout_function):
+            raise DojoConfigError(
+                "loss_mask_type='pretokenized' replays tokens with Modal Dojo's "
+                f"own rollout function, but rollout_function is set to {custom!r}. "
+                "Remove one: the custom function must build its own samples."
+            )
+        return True
+
+    def _sequence_limit(self) -> int | None:
+        """The context limit SFT replay enforces, as Miles will read it."""
+        overrides = super()._escape_hatch_values()
+        for name in ("max_seq_len", "rollout_max_context_len"):
+            raw = overrides.get(name, getattr(self, name, None))
+            if isinstance(raw, int) and not isinstance(raw, bool):
+                return raw
+        return None
+
+    def _escape_hatch_values(self) -> dict[str, Any]:
+        """Derive trainer-only SFT settings without changing the RL preset."""
+        cfg = dict(super()._escape_hatch_values())
+        if not cfg.get("rollout_function_path"):
+            cfg.pop("rollout_function_path", None)
+        if self.loss_type == "sft_loss":
+            if self._pretokenized_sft:
+                # Miles only accepts its native mask names. The replay callback
+                # uses the supplied mask instead, so omit this YAML override.
+                cfg.pop("loss_mask_type", None)
+            # Static replay has no sampled logprobs, rewards, or routed experts.
+            cfg.update(
+                use_rollout_logprobs=False,
+                get_mismatch_metrics=False,
+                rewards_normalization=False,
+                use_rollout_routing_replay=False,
+                use_tis=False,
+            )
+            if cfg.get("lora_rank", self.lora_rank):
+                cfg["lora_train_only"] = True
+            if cfg.get("fully_async", getattr(self, "fully_async", False)):
+                # SFT starts no rollout engines to keep generating, and Miles
+                # rejects --fully-async alongside the SFT rollout function.
+                cfg["fully_async"] = False
+            # False emits no CLI flag, but Miles defaults to shuffling.
+            cfg.setdefault("rollout_shuffle", self.rollout_shuffle)
+        return cfg
+
     @model_validator(mode="after")
     def _validate_skip_actor_forward_only(self) -> "MilesRecipe":
         hook = _HOOK_PATH_CONFIG_KEYS["custom_megatron_before_log_prob_hook"]
@@ -797,13 +868,12 @@ class MilesRecipe(BaseTrainRecipe):
         validate_multi_node_gpu_count(resolve_gpu_allocation(self), self.gpu_type)
         validate_expandable_segments_env(self, "miles")
         validate_loss_and_sampling_args(self, "miles")
-        validate_recipe_budget(self)
         return self
 
     @model_validator(mode="after")
     def _validate_context_budget(self) -> "MilesRecipe":
         """Check explicit context budgets using effective CLI values."""
-        overrides = self._escape_hatch_values()
+        overrides = super()._escape_hatch_values()
         # Existing workload adapters still use the old cap. Recipes declaring
         # the newer flag must also remove that unsupported key from their YAML.
         if hasattr(self, "max_seq_len") and "rollout_max_context_len" in overrides:
@@ -1012,20 +1082,38 @@ class MilesRecipe(BaseTrainRecipe):
                     eval_dataset_path=eval_dataset_path,
                 )
             )
-        if self.loss_type == "sft_loss" and not self.sft_supported:
+        overrides = self._escape_hatch_values()
+        pretokenized = self._sft_replays_tokens()
+        custom_rollout = self._custom_sft_rollout(fields.get("rollout_function"))
+        if (
+            self.loss_type == "sft_loss"
+            and not self.sft_supported
+            and not custom_rollout
+            and not pretokenized
+        ):
             raise DojoConfigError(
                 f"{type(self).__name__} requires loss_mask_type='qwen3_5' for "
-                "SFT, but Miles only supports qwen/qwen3/distill_qwen. Use a "
+                "SFT, but Miles only supports qwen/qwen3/distill_qwen. Use "
+                "loss_mask_type='pretokenized' with token IDs and masks, or a "
                 "Slime recipe for SFT on this model."
             )
         _apply_loss_type_fields(
             fields,
-            self._escape_hatch_values(),
-            sft_rollout_function="miles.rollout.sft_rollout.generate_rollout",
+            overrides,
+            sft_rollout_function=(
+                self._path_or_callable_path(custom_rollout)
+                or (
+                    "modal_dojo.frameworks.miles.sft_rollout.generate_rollout"
+                    if pretokenized
+                    else "miles.rollout.sft_rollout.generate_rollout"
+                )
+            ),
         )
         if self.metrics is not None:
             fields.update(self._metrics_to_fields(self.metrics))
         out = self._emit_fields(fields)
+        if pretokenized:
+            out.pop("loss_mask_type", None)
         overrides = self._escape_hatch_values()
         if self._uses_sglang_1_image():
             if "rollout_max_context_len" in out and "max_seq_len" not in overrides:
@@ -1053,6 +1141,12 @@ class MilesRecipe(BaseTrainRecipe):
                 continue
             if src in _HOOK_WRAPPER_PATHS:
                 out[dst] = _HOOK_WRAPPER_PATHS[src]
+                continue
+            if src == "rollout_function" and overrides.get(dst):
+                # Miles applies the YAML after parsing the CLI, so its value
+                # wins regardless. Repeat it here because Miles registers the
+                # rollout function's own arguments from the CLI path first.
+                out[dst] = overrides[dst]
                 continue
             if path := self._path_or_callable_path(fields.get(src)):
                 out[dst] = path

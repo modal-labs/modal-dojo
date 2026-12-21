@@ -78,9 +78,11 @@ from modal_dojo.train_recipes.miles_recipe.recipe import (
     HF_CACHE_PATH,
     MilesRecipe,
 )
-from modal_dojo.common.budget import driver_budget_env
-from modal_dojo.common.budget_stop_patch import encoded_patch as budget_stop_patch
-from modal_dojo.common.patches import _MEGATRON_PATCHES, encode_patch
+from modal_dojo.common.patches import (
+    _MEGATRON_PATCHES,
+    encode_patch,
+    training_control_patch_command,
+)
 from modal_dojo.frameworks.miles import harbor
 from modal_dojo.frameworks.miles.modal_helpers.utils import (
     build_train_cmd,
@@ -114,7 +116,6 @@ _PATCH_ROLLOUT_STATUS_B64 = encode_patch(
 )
 _PATCH_ADVANTAGE_DIST_B64 = encode_patch("patch_advantage_distribution", _MILES_PATCHES)
 _PATCH_SUBSTEP_TIMING_B64 = encode_patch("patch_substep_timing", _MILES_PATCHES)
-_PATCH_BUDGET_STOP_B64 = budget_stop_patch(MILES_ROOT)
 _PATCH_ZERO_STD_B64 = encode_patch("patch_zero_std_metrics", _MILES_PATCHES)
 
 _REPORTING_PATCH_COMMANDS = (
@@ -260,7 +261,8 @@ def _build_miles_base_image(
     )
 
     image = image.run_commands(
-        f"echo {_PATCH_CHECKPOINT_COMMIT_B64} | base64 -d | python3"
+        f"echo {_PATCH_CHECKPOINT_COMMIT_B64} | base64 -d | python3",
+        training_control_patch_command(MILES_ROOT, train_async=recipe.train_async),
     )
 
     return image
@@ -362,10 +364,6 @@ def apply_source_overlays(image: Image, miles: MilesRecipe) -> Image:
             " || echo 'WARNING: substep timing patch did not apply to the"
             " miles_git_ref checkout; substep timings will be missing'",
         )
-    if miles.budget is not None:
-        image = image.run_commands(
-            f"echo {_PATCH_BUDGET_STOP_B64} | base64 -d | python3"
-        )
     return image
 
 
@@ -387,7 +385,13 @@ def build_miles_app(
     volume_prefix = miles.name or f"miles-{type(miles).__name__.lstrip('_').lower()}"
     MilesRecipe._validate_datasets(dataset, eval_dataset, loss_type=miles.loss_type)
     if miles.loss_type == "sft_loss":
-        dataset = _SftDataset(dataset)
+        sft_config = miles._escape_hatch_values()
+        dataset = _SftDataset(
+            dataset,
+            pretokenized=miles._sft_replays_tokens(),
+            metadata_key=sft_config.get("metadata_key", "metadata"),
+            max_tokens=miles._sequence_limit(),
+        )
     dataset_path = MilesRecipe._resolve_data_paths(dataset)
     eval_dataset_path = (
         MilesRecipe._resolve_data_paths(eval_dataset)
@@ -766,7 +770,6 @@ def build_miles_app(
         framework_status_url: str = "",
         framework_status_token: str = "",
     ):
-        started_at = time.time()
         cluster, modal_app_id, modal_app_url = await start_training_cluster(
             miles,
             (hf_cache_volume, data_volume, checkpoints_volume),
@@ -978,7 +981,11 @@ def build_miles_app(
                         else:
                             resume_overrides["load"] = miles.ref_load
                 with shared.resumed_recipe(
-                    miles, save_root, resume_checkpoint, overrides=resume_overrides
+                    miles,
+                    save_root,
+                    resume_checkpoint,
+                    overrides=resume_overrides,
+                    training_run_id=training_run_id,
                 ):
                     if resume_checkpoint is None and (
                         unresumable := _unresumable_save_dirs(save_root)
@@ -1012,7 +1019,6 @@ def build_miles_app(
                 extra_env={
                     "MODAL_DOJO_TRAINING_RUN_ID": training_run_id,
                     "MODAL_DOJO_CHECKPOINTS_VOLUME_NAME": checkpoints_volume_name,
-                    **driver_budget_env(miles, started_at=started_at),
                     **shared.training_reporting_env(
                         miles, model, app_name, framework_status_url
                     ),
